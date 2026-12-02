@@ -1,0 +1,44 @@
+<script lang="ts">
+  import DarkGlassControls from './DarkGlassControls.svelte';
+  import { errorMessage } from '../../lib/api';
+  import { playerStore } from '../../lib/stores/player.svelte';
+  import { themeStore } from '../../lib/stores/theme.svelte';
+  import DanmakuSearch from './DanmakuSearch.svelte';
+  import DanmakuDisplayMenu from './DanmakuDisplayMenu.svelte';
+  let { title, enabled, onToggle, preview, count }: { title: string; preview: boolean; count: number; enabled: boolean; onToggle: () => void } = $props();
+  let picker: HTMLInputElement;
+  let searching = $state(false);
+  let error = $state('');
+  async function importXML(file?: File) {
+    if (!file) return;
+    error = '';
+    try { await playerStore.importDanmakuXML(await file.text()); }
+    catch (err) { error = errorMessage(err); }
+    finally { picker.value = ''; }
+  }
+  async function rematch() {
+    error = '';
+    try { await playerStore.syncDanmaku(); }
+    catch (err) { error = errorMessage(err); }
+  }
+</script>
+
+<section><h3>弹幕播放</h3>
+  <div class="inspector-group">
+    <DarkGlassControls kind="switch" label="显示弹幕" checked={enabled} {onToggle} />
+    <DarkGlassControls kind="switch" label="自动匹配" checked={themeStore.prefs.danmaku.autoMatch}
+      onToggle={autoMatch => themeStore.set('danmaku', { ...themeStore.prefs.danmaku, autoMatch }).catch(err => error = errorMessage(err))} />
+  </div>
+</section>
+<section><h3>DandanPlay v2</h3>
+  <div class="inspector-group">
+    <small class="detail" role="status">{playerStore.danmakuBusy ? '正在载入…' : preview ? '演示弹幕' : playerStore.danmaku?.matched ? '已匹配' : '尚未匹配'} · {count} 条</small>
+    <div class="actions detail"><button disabled={playerStore.danmakuBusy} onclick={rematch}>重新匹配</button>
+      <button aria-expanded={searching} onclick={() => searching = !searching}>手动搜索</button>
+      <button disabled={playerStore.danmakuBusy} onclick={() => picker.click()}>导入 XML</button></div>
+  </div>
+  <input hidden type="file" accept=".xml,text/xml,application/xml" bind:this={picker} onchange={e => importXML(e.currentTarget.files?.[0])} />
+  {#if error}<small role="alert">{error}</small>{/if}
+</section>
+{#if searching}<DanmakuSearch {title} onLoaded={() => searching = false} />{/if}
+<DanmakuDisplayMenu />

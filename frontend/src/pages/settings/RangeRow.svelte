@@ -1,0 +1,36 @@
+<script lang="ts">
+  import Slider from '../../components/ui/Slider.svelte';
+  import PreferenceRow from './PreferenceRow.svelte';
+  let {
+    label,
+    value,
+    min,
+    max,
+    step = 1,
+    unit = '',
+    percent = false,
+    onchange,
+  }: {
+    label: string;
+    value: number;
+    min: number;
+    max: number;
+    step?: number;
+    unit?: string;
+    percent?: boolean;
+    onchange: (next: number) => void;
+  } = $props();
+</script>
+<PreferenceRow {label}>
+  <Slider {value} {min} {max} {step} {onchange} {label}/>
+  <span>{percent ? Math.round(value * 100) + '%' : Number(value.toFixed(2)) + unit}</span>
+</PreferenceRow>
+<style>
+  span {
+    min-width: 44px;
+    text-align: right;
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+</style>
