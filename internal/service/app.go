@@ -1,0 +1,210 @@
+// Package service coordinates the Emby and Jellyfin desktop backend.
+package service
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"emby/internal/danmaku"
+	"emby/internal/gateway"
+	"emby/internal/media"
+	"emby/internal/netx"
+	"emby/internal/records"
+	"emby/internal/store"
+)
+
+type App struct {
+	store   *store.ConfigStore
+	cache   *store.DiskCache
+	netMgr  *netx.Manager
+	media   *media.Client
+	danmaku *danmaku.Client
+	gateway *gateway.Server
+	history *records.History
+	options Options
+	updates *updateController
+	logs    runtimeLog
+
+	ctx      context.Context
+	cancel   context.CancelFunc
+	shutdown sync.Once
+	closing  atomic.Bool
+
+	// The UI reads visibility without taking playMu while libmpv may be closing.
+	openMu       sync.Mutex
+	playMu       sync.Mutex
+	play         *playback
+	videoVisible atomic.Bool
+	reporters    sync.WaitGroup
+
+	settingsMu    sync.Mutex
+	serverMu      sync.Mutex
+	lineMu        sync.Mutex
+	lineTests     map[string]map[string]lineSample
+	artworkSem    chan struct{}
+	danmakuMu     sync.Mutex
+	danmakuLoaded danmakuItem
+	danmakuStatus DanmakuMatchStatus
+}
+
+type Options struct {
+	DataDir      string
+	SecretBox    store.SecretBox
+	Emit         func(string, any)
+	PickSubtitle func() (string, error)
+	VideoTarget  func() (hwnd uintptr, compositionReady bool)
+	HideVideo    func()
+	ThemeChanged func()
+}
+
+func New(opts Options) (*App, error) {
+	if opts.DataDir == "" {
+		dir, _, err := store.ResolveDataDirectory()
+		if err != nil {
+			return nil, err
+		}
+		opts.DataDir = dir
+	}
+	config, err := store.OpenConfigStore(opts.DataDir, opts.SecretBox)
+	if err != nil {
+		return nil, err
+	}
+	prefs := config.GetPreferences()
+	manager := netx.NewManager(prefs.ToNetPolicy())
+	gw, err := gateway.Start(manager)
+	if err != nil {
+		manager.CloseIdle()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	mc := media.NewClient(manager)
+	mc.SetDeviceID(config.DeviceID())
+	a := &App{
+		store: config, cache: store.NewDiskCache(filepath.Join(opts.DataDir, "cache"), prefs.Network.ImageCacheLimitMB),
+		netMgr: manager, gateway: gw, media: mc, danmaku: danmaku.NewClient(manager),
+		history: records.NewHistory(config), options: opts, ctx: ctx, cancel: cancel,
+		lineTests:  make(map[string]map[string]lineSample),
+		artworkSem: make(chan struct{}, 4),
+	}
+	a.log("INFO", "runtime", "后端服务已启动")
+	return a, nil
+}
+
+func Shutdown(a *App) {
+	a.shutdown.Do(func() {
+		a.closing.Store(true)
+		a.cancel()
+		a.updates.shutdown()
+		a.playMu.Lock()
+		a.closePlaybackLocked(-1)
+		a.playMu.Unlock()
+		a.gateway.Close()
+		a.reporters.Wait()
+		a.netMgr.CloseIdle()
+	})
+}
+
+func NativeVideoVisible(a *App) bool { return a.videoVisible.Load() }
+
+func (a *App) emit(name string, payload any) {
+	if a.options.Emit != nil && !a.closing.Load() {
+		a.options.Emit(name, payload)
+	}
+}
+
+func (a *App) endpoint(serverID string) (media.Endpoint, error) {
+	ep, err := a.store.ResolveEndpoint(serverID)
+	return mediaEndpoint(ep), err
+}
+
+func mediaEndpoint(ep store.ActiveEndpoint) media.Endpoint {
+	return media.Endpoint{
+		ServerType: ep.ServerType, ServerID: ep.ServerID, ServerName: ep.ServerName,
+		Address: ep.Address, Username: ep.Username, UserID: ep.UserID, AccessToken: ep.AccessToken,
+	}
+}
+
+// ArtworkMiddleware keeps authenticated artwork requests behind Wails and bounds their disk cache.
+func ArtworkMiddleware(a *App, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, ok := strings.CutPrefix(r.URL.EscapedPath(), "/api/artwork/")
+		if !ok {
+			path, ok = strings.CutPrefix(r.URL.EscapedPath(), "/artwork/")
+		}
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		parts := strings.Split(path, "/")
+		if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
+			http.NotFound(w, r)
+			return
+		}
+		for i, raw := range parts {
+			parts[i], _ = url.PathUnescape(raw)
+		}
+		kind := strings.ToLower(parts[2])
+		switch kind {
+		case "primary", "backdrop", "thumb", "logo":
+		default:
+			index, chapter := strings.CutPrefix(kind, "chapter-")
+			if n, err := strconv.Atoi(index); !chapter || err != nil || n < 0 {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		ep, err := a.endpoint(parts[0])
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		query := r.URL.Query()
+		width, _ := strconv.Atoi(query.Get("maxWidth"))
+		width = min(max(width, 0), 1920)
+		tag := query.Get("tag")
+		key := strings.Join([]string{ep.ServerID, ep.Address, ep.UserID, parts[1], kind, tag, strconv.Itoa(width)}, "\x00")
+		data, contentType, hit := a.cache.Get(key)
+		if !hit {
+			var release func()
+			if a.artworkSem != nil {
+				select {
+				case a.artworkSem <- struct{}{}:
+					release = func() { <-a.artworkSem }
+				case <-r.Context().Done():
+					return
+				}
+			}
+			data, contentType, err = a.media.FetchArtwork(r.Context(), ep, parts[1], kind, tag, width, 92)
+			if release != nil {
+				release()
+			}
+			if err != nil || len(data) == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			if !strings.HasPrefix(contentType, "image/") {
+				contentType = "application/octet-stream"
+			}
+			if err := a.cache.Put(key, contentType, data); err != nil {
+				a.log("WARN", "cache", "无法写入图片缓存")
+			}
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+	})
+}

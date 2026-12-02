@@ -1,0 +1,204 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"emby/internal/media"
+	"emby/internal/netx"
+)
+
+func TestFailedFirstRangeChunkReturnsBadGateway(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", "bytes 0-0/65536")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, "X")
+			return
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+	gw, err := Start(netx.NewManager(netx.Policy{TurboEnabled: true, TurboConcurrency: 2}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	session := gw.Register(media.PlaybackPlan{UpstreamURL: upstream.URL}, "off")
+	req, err := http.NewRequest(http.MethodGet, session.StreamURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=0-99")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusBadGateway || resp.Header.Get("Content-Range") != "" ||
+		!strings.Contains(string(body), "upstream range unavailable") {
+		t.Fatalf("range status %d headers %v body %q %v", resp.StatusCode, resp.Header, string(body), err)
+	}
+}
+
+func TestImportedRawSubtitlesPreserveASSAndApplyIndependentTiming(t *testing.T) {
+	dir := t.TempDir()
+	primary := filepath.Join(dir, "movie.ass")
+	secondary := filepath.Join(dir, "movie.en.srt")
+	raw := []byte("[Script Info]\r\nTitle: 测试\r\n[V4+ Styles]\r\n" +
+		"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\r\n" +
+		"Style: Default,Arial,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,1,2,10,10,10,1\r\n" +
+		"[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n" +
+		`Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\i1}测试\N字幕` + "\r\n")
+	for path, content := range map[string][]byte{primary: raw, secondary: []byte("1\n00:00:03,000 --> 00:00:04,000\nEnglish\n")} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gw, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "media") }))
+	defer upstream.Close()
+	session := gw.Register(media.PlaybackPlan{UpstreamURL: upstream.URL}, "s2t")
+	if _, _, err := gw.RegisterLocalSubtitle(session.Token, filepath.Join(dir, "movie.mp4")); err == nil {
+		t.Fatal("allowed a video path")
+	}
+	p, pURL, err := gw.RegisterLocalSubtitle(session.Token, primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, qURL, err := gw.RegisterLocalSubtitle(session.Token, secondary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := gw.SubtitleRaw(context.Background(), session.Token, p.Index)
+	if err != nil || !bytes.Equal(original, raw) {
+		t.Fatal("source bytes changed")
+	}
+	if err := gw.SetSubtitleTiming(session.Token, p.Index, 1.25, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.SetSubtitleTiming(session.Token, q.Index, -.5, 1); err != nil {
+		t.Fatal(err)
+	}
+	zh := getBody(t, pURL, http.StatusOK)
+	if !strings.Contains(string(zh), "0:00:02.25") || !strings.Contains(string(zh), `{\i1}測試\N字幕`) {
+		t.Fatalf("primary: %q", zh)
+	}
+	en := getBody(t, qURL, http.StatusOK)
+	if !strings.Contains(string(en), "00:00:02,500") || !strings.Contains(string(en), "English") {
+		t.Fatalf("secondary: %q", en)
+	}
+	gw.Unregister(session.Token)
+	getBody(t, session.StreamURL, http.StatusNotFound)
+	getBody(t, pURL, http.StatusNotFound)
+}
+
+func TestEmbyTranscodeRewritesRedirectedPlaylistAndChecksTargets(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/entry", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/broadcast/playlist.m3u8", http.StatusFound)
+	})
+	mux.HandleFunc("/broadcast/playlist.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "Live Client" || r.Header.Get("X-Custom") != "channel-secret" {
+			t.Errorf("playlist headers: %v", r.Header)
+		}
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:4,\nsegment.ts?token=secret")
+	})
+	mux.HandleFunc("/broadcast/segment.ts", func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "Live Client" || r.Header.Get("X-Custom") != "channel-secret" || r.URL.Query().Get("token") != "secret" {
+			t.Errorf("segment headers: %v", r.Header)
+		}
+		_, _ = io.WriteString(w, "segment")
+	})
+	mux.HandleFunc("/broadcast/key", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "key") })
+	upstream := httptest.NewServer(mux)
+	defer upstream.Close()
+	gw, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	reg := gw.Register(media.PlaybackPlan{UpstreamURL: upstream.URL + "/entry", IsHLS: true,
+		Headers: http.Header{"User-Agent": {"Live Client"}, "X-Custom": {"channel-secret"}}}, "off")
+	playlist := string(getBody(t, reg.StreamURL, http.StatusOK))
+	lines := strings.Split(playlist, "\n")
+	if len(lines) != 4 || strings.Contains(playlist, "token=secret") || !strings.HasPrefix(lines[3], gw.BaseURL()) {
+		t.Fatalf("playlist: %q", playlist)
+	}
+	if got := getBody(t, lines[3], http.StatusOK); string(got) != "segment" {
+		t.Fatalf("segment: %q", got)
+	}
+	key := strings.TrimSuffix(strings.Split(lines[1], `URI="`)[1], `"`)
+	if got := getBody(t, key, http.StatusOK); string(got) != "key" {
+		t.Fatalf("key: %q", got)
+	}
+	target, err := url.Parse(lines[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := target.Query()
+	q.Set("u", q.Get("u")+"AAAA")
+	target.RawQuery = q.Encode()
+	getBody(t, target.String(), http.StatusNotFound)
+}
+
+func TestRawPGSRangeIsBytePreserving(t *testing.T) {
+	pgs := []byte{'P', 'G', 0, 0xFF, 0x11, 0x03}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeContent(w, r, "sample.sup", time.Time{}, bytes.NewReader(pgs))
+	}))
+	defer upstream.Close()
+	gw, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	reg := gw.Register(media.PlaybackPlan{UpstreamURL: upstream.URL, Subtitles: []media.UpstreamSubtitle{{Index: 2, Format: "sup", UpstreamURL: upstream.URL}}}, "s2t")
+	if !strings.HasSuffix(reg.RawSubtitleURLs[2], "/sub/"+reg.Token+"/2.raw") {
+		t.Fatal("unexpected raw route")
+	}
+	request, err := http.NewRequest(http.MethodGet, reg.RawSubtitleURLs[2], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Range", "bytes=2-4")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	got, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusPartialContent || !bytes.Equal(got, pgs[2:5]) {
+		t.Fatalf("PGS response: status %d, bytes %v, err %v", response.StatusCode, got, err)
+	}
+}
+
+func getBody(t *testing.T, target string, status int) []byte {
+	t.Helper()
+	resp, err := http.Get(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != status {
+		t.Fatal(fmt.Errorf("status %d want %d, body %q: %v", resp.StatusCode, status, body, err))
+	}
+	return body
+}
