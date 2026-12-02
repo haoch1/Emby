@@ -67,7 +67,7 @@ func Restart(ctx context.Context, manager *updater.Updater, quit func()) error {
 	if err != nil {
 		return err
 	}
-	if err := stageUpdate(ctx, p, staged); err != nil {
+	if err := stageUpdate(ctx, p, filepath.Join(p.stage(), portableStagedAsset)); err != nil {
 		return err
 	}
 	if err := startPortableHelper(ctx, p, "apply"); err != nil {
@@ -117,17 +117,41 @@ func installedExecutable() (string, error) {
 }
 
 func preparedPlan(self, staged string) (portableUpdate, error) {
-	p := portableUpdate{root: filepath.Dir(self), updateJournal: updateJournal{
-		Stage: filepath.Base(filepath.Dir(staged)), Target: filepath.Base(self),
+	if err := checkExisting(filepath.Dir(staged), true); err != nil {
+		return portableUpdate{}, err
+	}
+	if err := checkExisting(staged, false); err != nil {
+		return portableUpdate{}, err
+	}
+	root, err := filepath.EvalSymlinks(filepath.Dir(self))
+	if err != nil {
+		return portableUpdate{}, errors.New("invalid portable update staging directory")
+	}
+	stagedCanonical, err := filepath.EvalSymlinks(staged)
+	if err != nil {
+		return portableUpdate{}, errors.New("invalid portable update staging directory")
+	}
+	stagedParent := filepath.Dir(filepath.Dir(stagedCanonical))
+	rootInfo, rootErr := os.Stat(root)
+	parentInfo, parentErr := os.Stat(stagedParent)
+	p := portableUpdate{root: root, updateJournal: updateJournal{
+		Stage: filepath.Base(filepath.Dir(stagedCanonical)), Target: filepath.Base(self),
 	}}
-	if !strings.EqualFold(filepath.Dir(filepath.Dir(staged)), p.root) || !validPlan(p.updateJournal) {
+	if rootErr != nil || parentErr != nil || !os.SameFile(rootInfo, parentInfo) ||
+		!strings.EqualFold(stagedParent, p.root) || !validPlan(p.updateJournal) {
 		return portableUpdate{}, errors.New("invalid portable update staging directory")
 	}
 	if err := checkExisting(p.stage(), true); err != nil {
 		return portableUpdate{}, err
 	}
-	if err := checkExisting(staged, false); err != nil {
+	canonicalStaged := filepath.Join(p.stage(), filepath.Base(stagedCanonical))
+	if err := checkExisting(canonicalStaged, false); err != nil {
 		return portableUpdate{}, err
+	}
+	stagedInfo, stagedErr := os.Lstat(staged)
+	canonicalInfo, canonErr := os.Lstat(canonicalStaged)
+	if stagedErr != nil || canonErr != nil || !os.SameFile(stagedInfo, canonicalInfo) {
+		return portableUpdate{}, errors.New("invalid portable update staging directory")
 	}
 	return p, nil
 }

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 const portableSwapDirectory = "EMBY_PORTABLE_SWAP_TEST_DIRECTORY"
@@ -177,6 +179,68 @@ func TestPortableStartupRecoversInterruptedSwap(t *testing.T) {
 	if _, err := os.Stat(p.runtime()); !os.IsNotExist(err) {
 		t.Fatalf("recovery left a runtime in the original EXE-only installation: %v", err)
 	}
+}
+
+func TestPreparedPlanAcceptsWindowsShortPath(t *testing.T) {
+	longDir := filepath.Join(t.TempDir(), "Emby Portable Long Directory")
+	stageDir := filepath.Join(longDir, "wails-update-12345")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self := filepath.Join(longDir, portableExecutable)
+	staged := filepath.Join(stageDir, portableStagedAsset)
+	for _, file := range []string{self, staged} {
+		if err := os.WriteFile(file, []byte("test"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selfLong, err := filepath.EvalSymlinks(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wailsStyleStaged := filepath.Join(windowsShortPath(t, longDir), "wails-update-12345", portableStagedAsset)
+	stagedShort := windowsShortPath(t, staged)
+	for _, candidate := range []string{wailsStyleStaged, stagedShort} {
+		p, err := preparedPlan(selfLong, candidate)
+		if err != nil {
+			t.Fatalf("preparedPlan rejected Windows short staging path %q (self %q): %v", candidate, selfLong, err)
+		}
+		if p.Stage != "wails-update-12345" || p.Target != portableExecutable {
+			t.Fatalf("unexpected plan for %q: %+v", candidate, p)
+		}
+	}
+
+	otherStage := filepath.Join(t.TempDir(), "Other Directory", "wails-update-12345")
+	if err := os.MkdirAll(otherStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	otherStaged := filepath.Join(otherStage, portableStagedAsset)
+	if err := os.WriteFile(otherStaged, []byte("test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preparedPlan(selfLong, otherStaged); err == nil {
+		t.Fatal("preparedPlan accepted staging directory outside installation root")
+	}
+}
+
+func windowsShortPath(t *testing.T, path string) string {
+	t.Helper()
+	longPtr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := windows.GetShortPathName(longPtr, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatalf("empty short path length for %q", path)
+	}
+	buf := make([]uint16, n)
+	if _, err := windows.GetShortPathName(longPtr, &buf[0], n); err != nil {
+		t.Fatal(err)
+	}
+	return windows.UTF16ToString(buf)
 }
 
 func portableTestMain() {
