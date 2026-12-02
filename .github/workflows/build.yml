@@ -1,0 +1,74 @@
+﻿name: Build Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+  GOOS: windows
+  GOARCH: amd64
+
+jobs:
+  build-windows:
+    name: Build Windows (amd64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.11"
+          cache: true
+
+      - name: Cache pinned libmpv archive
+        uses: actions/cache@v4
+        with:
+          path: dist/.cache/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip
+          key: libmpv-windows-amd64-lgpl-0.42.0-8e5f77430efc53ef
+
+      - name: Generate Windows resources and build portable ZIP
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Test and vet Go packages
+        shell: pwsh
+        run: |
+          $env:EMBY_TEST_LIBMPV_DLL = (Resolve-Path -LiteralPath dist/Emby/runtime/libmpv-2.dll).Path
+          $env:EMBY_TEST_PORTABLE_ZIP = (Resolve-Path -LiteralPath dist/Emby-windows-amd64-portable.zip).Path
+          $env:EMBY_TEST_UPDATE_SWAP = '1'
+          # Resource tests compare the working-tree object against the 1.0.0 fixture.
+          go run ./cmd/genwinres -version 1.0.0 -out rsrc_windows_amd64.syso -icon "$env:RUNNER_TEMP/emby-test.ico" -png "$env:RUNNER_TEMP/emby-test.png"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -v ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go vet ./...
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Emby-windows-amd64-portable
+          path: |
+            dist/Emby-windows-amd64-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
