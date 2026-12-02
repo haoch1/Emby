@@ -1,0 +1,17 @@
+/bin/
+/dist/
+/data/
+/runtime/libmpv-2.dll
+/runtime/LICENSES/
+/rsrc_windows_amd64.syso
+/frontend/node_modules/
+/frontend/dist/
+/frontend/.svelte-kit/
+*.exe
+*.zip
+.env
+
+*.dpapi
+*.key
+*.pfx
+/update-portable-v2.json
