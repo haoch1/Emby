@@ -2,6 +2,7 @@
   import type { DanmakuComment, Preferences } from '../../lib/api/types';
   import { convertCaptionText, type SubtitleConvertTC } from '../../lib/utils/captionDisplay';
   import { compileDanmakuBlockFilter } from '../../lib/utils/danmakuDisplay';
+  import { danmakuWindow } from '../../lib/utils/danmakuWindow';
   type DanmakuDisplayOptions = Preferences['danmaku'];
 
   const BASE_TRAVERSE_SECONDS = 7.4;
@@ -38,6 +39,8 @@
   } = $props();
 
   let canvas = $state<HTMLCanvasElement>();
+  let ordered = $derived.by(() => comments.some((c, i) => i > 0 && comments[i - 1].timeSeconds > c.timeSeconds)
+    ? [...comments].sort((a, b) => a.timeSeconds - b.timeSeconds) : comments);
 
   // Smooth 60fps clock interpolation for native-mpv (4Hz backend updates) and mock playback
   let clockBaseTime = 0;
@@ -78,21 +81,26 @@
     width: number,
     fontSize: number,
     traverseSeconds: number,
-    opts: DanmakuDisplayOptions,
     topY: number,
-    bottomY: number,
+    lanes: { freeAt: number; tailClearAt: number }[],
+    prepareText: (raw: string) => string,
   ): Placement[] {
     const laneHeight = Math.round(fontSize * 1.42);
-    const totalRows = Math.min(opts.maxLines, Math.floor((bottomY - topY) / laneHeight));
-    if (totalRows < 1) return [];
-    // One shared set of lanes also prevents fixed and scrolling comments overlapping.
-    const lanes = Array.from({ length: totalRows }, () => ({ freeAt: -Infinity, tailClearAt: -Infinity }));
+    if (!lanes.length) return [];
     const maxTextWidth = Math.max(60, width * 0.86);
     const result: Placement[] = [];
     const safeGap = fontSize * 1.6;
 
     for (const entry of entries) {
-      const textWidth = Math.min(maxTextWidth, ctx.measureText(entry.text).width);
+      if (!Number.isFinite(entry.timeSeconds) || entry.timeSeconds < 0 || !Number.isInteger(entry.color) ||
+          entry.color < 0 || entry.color > 0xffffff || typeof entry.text !== 'string') continue;
+      // Crowded tracks discard most comments. Avoid text measurement when
+      // every lane is still occupied at this timestamp.
+      if (entry.mode === 'scroll' ? lanes.every(lane => lane.freeAt > entry.timeSeconds)
+          : lanes.every(lane => lane.tailClearAt > entry.timeSeconds)) continue;
+      const text = prepareText(entry.text);
+      if (!text) continue;
+      const textWidth = Math.min(maxTextWidth, ctx.measureText(text).width);
       const color = '#' + entry.color.toString(16).padStart(6, '0');
 
       if (entry.mode === 'scroll') {
@@ -121,7 +129,7 @@
         result.push({
           time: entry.timeSeconds,
           duration: traverseSeconds,
-          text: entry.text,
+          text,
           color,
           y: topY + (chosen + 0.82) * laneHeight,
           scrolling: true,
@@ -133,7 +141,7 @@
           if (lanes[lane].tailClearAt > entry.timeSeconds) continue;
           const until = entry.timeSeconds + STILL_SECONDS;
           lanes[lane] = { freeAt: until, tailClearAt: until };
-          result.push({ time: entry.timeSeconds, duration: STILL_SECONDS, text: entry.text, color,
+          result.push({ time: entry.timeSeconds, duration: STILL_SECONDS, text, color,
             y: topY + (lane + 0.82) * laneHeight, scrolling: false, textWidth });
           break;
         }
@@ -147,22 +155,18 @@
     if (!element) return;
 
 
-    const opts = options;
+    const opts = { ...options };
+    const ratio = mediaRatio || 16 / 9;
+    const conversion = convertTC;
     const traverseSeconds = BASE_TRAVERSE_SECONDS / Math.max(0.25, opts.speed);
     const { isBlocked } = compileDanmakuBlockFilter(opts.blockKeywords);
 
-    const entries: DanmakuComment[] = [];
-    for (const raw of comments) {
-      if (!Number.isFinite(raw.timeSeconds) || raw.timeSeconds < 0) continue;
-      if (!Number.isInteger(raw.color) || raw.color < 0 || raw.color > 0xffffff) continue;
-      if (typeof raw.text !== 'string') continue;
-      const trimmed = raw.text.trim();
-      if (!trimmed) continue;
-      const converted = convertTC === 'off' ? trimmed : convertCaptionText(trimmed, convertTC);
-      if (isBlocked(converted)) continue;
-      entries.push(converted === trimmed ? raw : { ...raw, text: converted });
+    const entries = ordered;
+    function prepareText(raw: string) {
+      const trimmed = raw.trim();
+      const converted = conversion === 'off' ? trimmed : convertCaptionText(trimmed, conversion);
+      return isBlocked(converted) ? '' : converted;
     }
-    entries.sort((a, b) => a.timeSeconds - b.timeSeconds);
 
     const ctx = element.getContext('2d');
     if (!ctx) return;
@@ -173,7 +177,7 @@
 
     let frame = 0;
     let dirty = true;
-    let placements: Placement[] = [];
+    let placementsAt: (at: number) => Placement[] = () => [];
     let boxWidth = 0;
     let boxHeight = 0;
     let stageWidth = 0;
@@ -187,8 +191,6 @@
       boxWidth = element.clientWidth;
       boxHeight = element.clientHeight;
       if (boxWidth <= 0 || boxHeight <= 0) return false;
-
-      const ratio = mediaRatio || 16 / 9;
 
       stageWidth = Math.min(boxWidth, boxHeight * ratio);
       stageHeight = Math.min(boxHeight, boxWidth / ratio);
@@ -206,7 +208,11 @@
       ctx.textBaseline = 'alphabetic';
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.86)';
 
-      placements = layoutComments(ctx, entries, stageWidth, fontSize, traverseSeconds, opts, topY, bottomY);
+      const rows = Math.max(0, Math.min(opts.maxLines, Math.floor((bottomY - topY) / Math.round(fontSize * 1.42))));
+      const lanes = Array.from({ length: rows }, () => ({ freeAt: -Infinity, tailClearAt: -Infinity }));
+      placementsAt = danmakuWindow(entries, Math.max(traverseSeconds, STILL_SECONDS),
+        () => { for (const lane of lanes) { lane.freeAt = -Infinity; lane.tailClearAt = -Infinity; } },
+        batch => layoutComments(ctx, batch, stageWidth, fontSize, traverseSeconds, topY, lanes, prepareText));
       dirty = false;
       return true;
     }
@@ -218,6 +224,7 @@
 
       const current = readLiveTime(now);
       const time = current - opts.offsetSeconds;
+      const placements = placementsAt(time);
 
       ctx.save();
       ctx.translate((boxWidth - stageWidth) / 2, (boxHeight - stageHeight) / 2);
