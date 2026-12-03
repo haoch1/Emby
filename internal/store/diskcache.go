@@ -28,6 +28,7 @@ type DiskCache struct {
 	mu           sync.Mutex
 	dir          string
 	artworkLimit int64
+	used         int64
 }
 
 func NewDiskCache(cacheRoot string, artworkLimitMB int) *DiskCache {
@@ -39,7 +40,11 @@ func NewDiskCache(cacheRoot string, artworkLimitMB int) *DiskCache {
 func (c *DiskCache) Configure(artworkLimitMB int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.artworkLimit = int64(min(max(artworkLimitMB, 32), 16384)) << 20
+	limit := int64(min(max(artworkLimitMB, 32), 16384)) << 20
+	if limit == c.artworkLimit {
+		return
+	}
+	c.artworkLimit = limit
 	c.evictLocked()
 }
 
@@ -79,10 +84,18 @@ func (c *DiskCache) Put(key, contentType string, data []byte) error {
 	}
 	payload := append(meta, '\n')
 	payload = append(payload, data...)
-	if err := writeConfigAtomic(c.keyPath(key)+".img", payload); err != nil {
+	path := c.keyPath(key) + ".img"
+	var oldSize int64
+	if info, err := os.Stat(path); err == nil {
+		oldSize = info.Size()
+	}
+	if err := writeConfigAtomic(path, payload); err != nil {
 		return err
 	}
-	c.evictLocked()
+	c.used += int64(len(payload)) - oldSize
+	if c.used > c.artworkLimit {
+		c.evictLocked()
+	}
 	return nil
 }
 
@@ -99,12 +112,14 @@ func (c *DiskCache) Clear(scope string) CacheStats {
 	case "", "all", "artwork", "images":
 		entries, _ := os.ReadDir(c.dir)
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".img") {
 				_ = os.Remove(filepath.Join(c.dir, entry.Name()))
 			}
 		}
 	}
-	return c.statsLocked()
+	stats := c.statsLocked()
+	c.used = stats.ArtworkBytes
+	return stats
 }
 
 func (c *DiskCache) statsLocked() CacheStats {
@@ -145,16 +160,21 @@ func (c *DiskCache) evictLocked() {
 	for _, entry := range files {
 		size += entry.size
 	}
+	c.used = size
 	if size <= c.artworkLimit {
 		return
 	}
 	slices.SortFunc(files, func(a, b cacheEntry) int { return a.updated.Compare(b.updated) })
-	for _, entry := range files {
-		if size <= c.artworkLimit {
+	// Leave room for the next shelf so a full cache does not enumerate and sort
+	// its entire directory again for every poster.
+	target := c.artworkLimit - min(c.artworkLimit/10, 32<<20)
+	for index, entry := range files {
+		if size <= target || (index == len(files)-1 && size <= c.artworkLimit) {
 			return
 		}
 		if os.Remove(entry.name) == nil {
 			size -= entry.size
+			c.used = size
 		}
 	}
 }
