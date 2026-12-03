@@ -81,9 +81,14 @@
         await appStore.openServer(record.serverId);
         router.selectTab('records');
       }
-      const { item } = await emby.getItemDetail(record.itemId);
+      const item = {
+        id: record.itemId, serverId: record.serverId, name: record.title,
+        type: record.seriesName || record.episodeNumber ? 'Episode' : 'Video',
+        seriesName: record.seriesName, seasonNumber: record.seasonNumber, episodeNumber: record.episodeNumber,
+        primaryImageUrl: record.imageUrl, positionTicks: record.positionTicks, runtimeTicks: record.durationTicks, played: record.played,
+      };
       if (play) {
-        await playerStore.openPlayback(item, { mediaSourceId: record.mediaSourceId || undefined });
+        await playerStore.openPlayback(item, { mediaSourceId: record.mediaSourceId || undefined, fromBeginning: !!record.played });
         const seconds = record.positionTicks / 1e7;
         if (
           playerStore.active?.item.id === item.id &&
@@ -138,24 +143,26 @@
         <section><h2 class="day">{group.label}<small>{group.records.length}</small></h2>
           {#each group.records as record (record.id)}
             {@const title = record.seriesName && !record.title.includes(record.seriesName) ? `${record.seriesName} · ${record.title}` : record.title}
-            {@const season = record.seasonNumber != null ? 'S' + String(record.seasonNumber).padStart(2, '0') : ''}
-            {@const episode = record.episodeNumber != null ? 'E' + String(record.episodeNumber).padStart(2, '0') : ''}
+            {@const episodic = !!(record.seriesName || record.episodeNumber)}
+            {@const season = episodic && record.seasonNumber != null ? 'S' + String(record.seasonNumber).padStart(2, '0') : ''}
+            {@const episode = episodic && record.episodeNumber != null ? 'E' + String(record.episodeNumber).padStart(2, '0') : ''}
+            {@const sourceServer = appStore.servers.find(s => s.id === record.serverId)}
             {@const progress = record.durationTicks > 0 ? Math.min(100, Math.max(0,record.positionTicks / record.durationTicks * 100)) : 0}
             {@const remaining = Math.max(0,Math.ceil((record.durationTicks - record.positionTicks) / 600000000))}
             {@const timestamp = new Date(record.updatedAt)}
             <article>
-              <button class="record-link" disabled={busy} aria-label={'查看 ' + title + ' 的详情'} onclick={() => open(record,false)}></button>
+              <button class="record-link" disabled={busy || !sourceServer} aria-label={'查看 ' + title + ' 的详情'} onclick={() => open(record,false)}></button>
               <div class="thumbnail"><Icon name="film" size={24} strokeWidth={1.85}/>
                 {#if record.imageUrl}<img alt="" src={record.imageUrl} loading="lazy" onerror={e => e.currentTarget.setAttribute('hidden','')}/>{/if}
               </div>
               <div class="details">
-                <div class="heading"><h3>{title}</h3><span class="server">{appStore.servers.find(s => s.id === record.serverId)?.name ?? '服务器'}</span></div>
+                <div class="heading"><h3>{title}</h3><span class="server">{sourceServer?.name ?? '服务器已移除'}</span></div>
                 {#if season || episode}<p>{season}{episode}</p>{/if}
                 {#if record.durationTicks > 0}
                   <progress aria-label="观看进度" max="100" value={progress}></progress>
                   <div class="time"><span>{Math.round(progress)}%</span><span>{record.played || remaining === 0 ? '已看完' : '剩余 ' + remaining + ' 分钟'}</span></div>
                 {/if}
-                <div class="actions"><button class="primary" disabled={busy} onclick={() => open(record,true)}><Icon name="play" size={11} filled/>继续播放</button>
+                <div class="actions"><button class="primary" disabled={busy || !sourceServer} onclick={() => open(record,true)}><Icon name="play" size={11} filled/>{record.played ? '重新播放' : '继续播放'}</button>
                   <button class="remove" disabled={busy} aria-label={'移除 ' + title} onclick={() => remove(record)}>移除</button></div>
               </div>
               {#if Number.isFinite(timestamp.getTime())}<time datetime={record.updatedAt}>{group.label === '今天' || group.label === '昨天' ? clock.format(timestamp) : date.format(timestamp)}</time>{/if}

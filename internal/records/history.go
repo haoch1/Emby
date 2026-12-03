@@ -43,6 +43,10 @@ func (h *History) Upsert(record store.WatchRecord) error {
 			if updated.Before(oldTime) {
 				return nil
 			}
+			if record.DurationTicks == 0 && old.DurationTicks > 0 {
+				record.DurationTicks = old.DurationTicks
+				record.PositionTicks = min(record.PositionTicks, old.DurationTicks)
+			}
 			if record.Title == "" {
 				record.Title = old.Title
 			}

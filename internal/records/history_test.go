@@ -61,3 +61,23 @@ func TestHistoryDeduplicatesBySourceAndPersistsTicks(t *testing.T) {
 		t.Fatal("watch records were not cleared")
 	}
 }
+
+func TestProgressWithUnknownDurationKeepsKnownRuntime(t *testing.T) {
+	config, err := store.OpenConfigStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHistory(config)
+	record := store.WatchRecord{ServerID: "s", ItemID: "item", DurationTicks: 500, PositionTicks: 100}
+	if err := h.Upsert(record); err != nil {
+		t.Fatal(err)
+	}
+	record.DurationTicks, record.PositionTicks = 0, 550
+	if err := h.Upsert(record); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := h.Progress("s", "item", "")
+	if !ok || got.DurationTicks != 500 || got.PositionTicks != 500 {
+		t.Fatalf("lost runtime: %+v", got)
+	}
+}
