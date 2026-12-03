@@ -117,7 +117,7 @@ func (p *githubProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 	}
 	defer metadata.Body.Close()
 	if metadata.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return nil, errors.New("GitHub 没有可匿名访问的稳定版发布")
 	}
 	if metadata.StatusCode != http.StatusOK {
 		// Anonymous GitHub API denials are sometimes stripped of rate-limit
@@ -190,7 +190,7 @@ func (p *githubProvider) checkPublicLatest(ctx context.Context, current [3]uint6
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound && tag == "" {
-		return nil, nil
+		return nil, errors.New("GitHub 没有可匿名访问的稳定版发布")
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, statusError(response)

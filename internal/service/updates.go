@@ -85,7 +85,7 @@ func (a *App) CheckForUpdates(ctx context.Context) (UpdateStatus, error) {
 	case u.cancelled || u.closing:
 		u.resetStatus("idle")
 	case err != nil:
-		u.status.State, u.status.Error = "error", "无法检查 GitHub 更新"
+		u.status.State, u.status.Error = "error", "无法检查 GitHub 更新，请确认网络正常且仓库有公开的稳定版发布。"
 		a.log("WARN", "update", u.status.Error)
 	case release == nil:
 		u.status.State = "upToDate"

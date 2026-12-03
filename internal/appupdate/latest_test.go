@@ -82,7 +82,7 @@ func TestPublicFallbackRejectsInvalidChainAndManifest(t *testing.T) {
 		{name: "missing tagged manifest", location: githubWeb + "/haoch1/emby/releases/download/v0.3.0/update-portable-v2.json", status: http.StatusNotFound, wantError: true},
 		{name: "older tag", location: githubWeb + "/haoch1/emby/releases/download/v0.1.0/update-portable-v2.json", status: http.StatusOK},
 		{name: "signed manifest from different tag", location: githubWeb + "/haoch1/emby/releases/download/v0.4.0/update-portable-v2.json", status: http.StatusOK, body: data, wantError: true},
-		{name: "no release", status: http.StatusNotFound},
+		{name: "no public release", status: http.StatusNotFound, wantError: true},
 		{name: "direct unpinned manifest", status: http.StatusOK, body: data, wantError: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -123,6 +123,18 @@ func TestSuccessfulReleaseMetadataDoesNotFallBackOnSignatureFailure(t *testing.T
 	}))
 	if rel, err := provider.Check(t.Context(), windowsRequest()); rel != nil || err == nil || len(requests) != 2 || strings.Contains(requests[1], "/latest/") {
 		t.Fatalf("invalid regular release was masked by fallback: %+v, %v, %v", rel, err, requests)
+	}
+}
+
+func TestAnonymous404DoesNotClaimUpToDate(t *testing.T) {
+	provider := newGitHubProvider("haoch1/emby", nil, roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.github.com" {
+			t.Errorf("unexpected secondary lookup %s", r.URL)
+		}
+		return reply(http.StatusNotFound, nil), nil
+	}))
+	if release, err := provider.Check(t.Context(), windowsRequest()); release != nil || err == nil {
+		t.Fatalf("private or unpublished release treated as current: %+v %v", release, err)
 	}
 }
 
