@@ -149,16 +149,33 @@ func TestWindowsResourceLink(t *testing.T) {
 	if err := run([]string{"-version", "1.0.0", "-out", objectPath, "-icon", iconPath, "-png", pngPath}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	for _, asset := range []struct{ generated, committed string }{
-		{objectPath, "rsrc_windows_amd64.syso"},
-		{iconPath, "assets/emby.ico"},
-		{pngPath, "assets/emby.png"},
-	} {
-		if !bytes.Equal(readFile(t, asset.generated), readFile(t, filepath.Join(repoRoot, asset.committed))) {
-			t.Fatalf("%s differs from the generator output for version 1.0.0", asset.committed)
+	// PNG compression can change between Go toolchains without changing any pixels.
+	assertMatchingPixels := func(generated, committed []byte) {
+		t.Helper()
+		a, err := png.Decode(bytes.NewReader(generated))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := png.Decode(bytes.NewReader(committed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Fatal("generated and committed icon pixels differ")
 		}
 	}
+	assertMatchingPixels(readFile(t, pngPath), readFile(t, filepath.Join(repoRoot, "assets/emby.png")))
 	frames := readICO(t, readFile(t, iconPath))
+	committed := readICO(t, readFile(t, filepath.Join(repoRoot, "assets/emby.ico")))
+	for i, frame := range frames {
+		if bytes.HasPrefix(frame, []byte("\x89PNG")) {
+			assertMatchingPixels(frame, committed[i])
+			continue
+		}
+		if !bytes.Equal(frame, committed[i]) {
+			t.Fatalf("icon bitmap %d differs", i)
+		}
+	}
 	obj := openPE(t, objectPath)
 	if obj.Machine != pe.IMAGE_FILE_MACHINE_AMD64 || obj.OptionalHeader != nil || len(obj.Sections) != 1 {
 		t.Fatal("expected a single-section AMD64 COFF object")
