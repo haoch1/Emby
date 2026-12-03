@@ -39,16 +39,22 @@
 {/snippet}
 
 {#if onclick && person.id}
-  <button type="button" class="cast-card clickable" onclick={() => onclick?.(person)}>{@render portrait()}</button>
+  <button type="button" class="cast-card clickable" onclick={() => onclick?.(person)}>
+    {@render portrait()}
+  </button>
 {:else}
-  <figure class="cast-card">{@render portrait()}</figure>
+  <figure class="cast-card">
+    {@render portrait()}
+  </figure>
 {/if}
 
 <style>
-  .cast-card:focus-visible { outline: 1.5px solid var(--focus-border); outline-offset: 2px; border-radius: var(--radius-cast); }
-  @media (prefers-reduced-motion: reduce) {
-    .cast-card, .cast-card img, .cast-portrait { transition: none; }
+  .cast-card:focus-visible {
+    outline: 1.5px solid var(--focus-border);
+    outline-offset: 2px;
+    border-radius: var(--r-md);
   }
+
   .cast-card {
     display: flex;
     flex-direction: column;
@@ -66,15 +72,14 @@
   .cast-portrait {
     width: 100px;
     height: 132px;
-    border-radius: var(--radius-cast);
+    border-radius: var(--r-md);
     overflow: hidden;
     background: var(--surface);
-    border: 0;
     box-shadow: var(--media-shadow);
     transform: translateZ(0);
     transition:
-      transform 220ms var(--ease-spring),
-      box-shadow 220ms var(--ease-out);
+      transform var(--dur-med) var(--ease-spring),
+      box-shadow var(--dur-med) var(--ease-out);
   }
 
   .cast-card.clickable:hover .cast-portrait {
@@ -87,11 +92,16 @@
     height: 100%;
     object-fit: cover;
     object-position: top center;
-    transition: transform 420ms var(--ease-out);
+    transition: transform 380ms var(--ease-out);
   }
 
-  .cast-card.clickable:hover img { transform: scale(1.04); }
-  .cast-card.clickable:active .cast-portrait { transform: scale(0.97); }
+  .cast-card.clickable:hover img {
+    transform: scale(1.035);
+  }
+
+  .cast-card.clickable:active .cast-portrait {
+    transform: scale(0.97);
+  }
 
   .cast-silhouette {
     width: 100%;
@@ -99,7 +109,7 @@
     display: grid;
     place-items: center;
     color: var(--ink-2);
-    background: linear-gradient(160deg, var(--surface-strong) 0%, var(--field-bg) 100%);
+    background: linear-gradient(160deg, var(--surface-subtle) 0%, var(--field-bg) 100%);
   }
 
   .cast-name {

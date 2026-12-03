@@ -1,5 +1,5 @@
 <script lang="ts">
-  import DarkGlassControls from './DarkGlassControls.svelte';
+  import InspectorControl from './InspectorControl.svelte';
   import { emby, errorMessage } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
 
@@ -35,7 +35,7 @@
     <div class="input-action"><input aria-label="作品或剧集名称" type="search" placeholder={title} bind:value={query} />
       <button type="submit" disabled={busy}>{busy ? '搜索中…' : '搜索'}</button></div>
     {#if playerStore.danmakuSources.length}
-      <DarkGlassControls kind="select" label="弹幕源" value={source}
+      <InspectorControl kind="select" label="弹幕源" value={source}
         options={[['','所有弹幕源'], ...playerStore.danmakuSources.map(row => [row.id, row.name] as const)]}
         onSelect={value => { ++request; source = value; busy = false; results = []; message = ''; }} />
     {/if}

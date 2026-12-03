@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"emby/internal/store"
 )
@@ -35,28 +36,67 @@ func (c *Client) GetHomeData(ctx context.Context, ep Endpoint, profile store.Ser
 			result.Libraries = append(result.Libraries, library)
 		}
 	}
-	result.ContinueWatching, err = c.GetResumeItems(ctx, ep, 24)
-	if err != nil {
-		result.ShelfError = "继续观看加载失败：" + err.Error()
-		if blocksLibraryRequests(err) || ctx.Err() != nil {
+	// Render every library entry but only load two preview shelves on arrival,
+	// running Continue Watching alongside the ordered preview shelf fetches (2 workers max).
+	previewLibs := result.Libraries[:min(2, len(result.Libraries))]
+	var resumeItems []MediaItem
+	var resumeErr error
+	shelfItems := make([][]MediaItem, len(previewLibs))
+	shelfErrs := make([]error, len(previewLibs))
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		resumeItems, resumeErr = c.GetResumeItems(runCtx, ep, 24)
+		if blocksLibraryRequests(resumeErr) {
+			cancel()
+		}
+	})
+	if len(previewLibs) > 0 {
+		wg.Go(func() {
+			for idx, library := range previewLibs {
+				if runCtx.Err() != nil {
+					return
+				}
+				items, err := c.GetLatestItems(runCtx, ep, library.ID, 20)
+				shelfItems[idx], shelfErrs[idx] = items, err
+				if err != nil {
+					if blocksLibraryRequests(err) {
+						cancel()
+					}
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	if resumeErr != nil {
+		result.ShelfError = "继续观看加载失败：" + resumeErr.Error()
+		if blocksLibraryRequests(resumeErr) || ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+	} else if resumeItems != nil {
+		result.ContinueWatching = resumeItems
 	}
+
 	seen := make(map[string]bool)
-	// Render every library entry but only load two preview shelves on arrival.
-	for _, library := range result.Libraries[:min(2, len(result.Libraries))] {
-		items, err := c.GetLatestItems(ctx, ep, library.ID, 20)
-		if err != nil {
-			result.ShelfError = library.Name + "最近添加加载失败：" + err.Error()
+	for idx, library := range previewLibs {
+		if shelfErrs[idx] != nil {
+			result.ShelfError = library.Name + "最近添加加载失败：" + shelfErrs[idx].Error()
 			break
 		}
+		if shelfItems[idx] == nil {
+			break
+		}
+		items := shelfItems[idx]
 		result.LatestShelves = append(result.LatestShelves, HomeShelf{LibraryID: library.ID, Title: library.Name, Items: items})
-		if prefs.ShowCarousel {
-			for _, item := range items {
-				if item.BackdropImageURL != "" && !seen[item.ID] && len(result.HeroItems) < 12 {
-					seen[item.ID] = true
-					result.HeroItems = append(result.HeroItems, item)
-				}
+		for _, item := range items {
+			if item.BackdropImageURL != "" && !seen[item.ID] && len(result.HeroItems) < 12 {
+				seen[item.ID] = true
+				result.HeroItems = append(result.HeroItems, item)
 			}
 		}
 	}

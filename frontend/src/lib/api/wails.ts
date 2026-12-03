@@ -1,5 +1,6 @@
 import { Call } from '@wailsio/runtime';
 import type {
+  AggregatedServerGroup,
   EmbyBackend, CacheStats,
   DanmakuAnimeMatch,
   DanmakuMatchStatus,
@@ -14,7 +15,6 @@ import type {
   MediaDetail,
   MediaItem,
   MediaPage,
-  ParsedServerHint,
   PlaybackCapabilities,
   PlaybackOpenRequest,
   PlaybackSession,
@@ -52,7 +52,6 @@ export const wailsAdapter: EmbyBackend = {
   saveServer: (input) => call<ServerProfile>('SaveServer', input),
   deleteServer: (serverId) => call<void>('DeleteServer', serverId),
   switchServer: (serverId) => call<SessionState>('SwitchServer', serverId),
-  parseServerText: (raw) => call<ParsedServerHint>('ParseServerText', raw),
   listServerLines: (serverId) => call<ServerLine[]>('ListServerLines', serverId),
   saveServerLine: (serverId, line) => call<ServerProfile>('SaveServerLine', serverId, line),
   deleteServerLine: (serverId, lineId) => call<ServerProfile>('DeleteServerLine', serverId, lineId),
@@ -71,6 +70,7 @@ export const wailsAdapter: EmbyBackend = {
   getPersonItems: (personId, limit) => call<MediaItem[]>('GetPersonItems', personId, limit),
   searchMedia: (query, scopeServerId, limit) => call<SearchGroup[]>('SearchMedia', query, scopeServerId, limit),
   searchPeople: (query, scopeServerId, limit) => call<SearchGroup[]>('SearchPeople', query, scopeServerId, limit),
+  getAggregatedView: (section, includePrivate = false) => call<AggregatedServerGroup[]>('GetAggregatedView', section, includePrivate),
   toggleFavorite: (itemId, isFavorite) => call<boolean>('ToggleFavorite', itemId, isFavorite),
   markPlayed: (itemId, played) => call<boolean>('MarkPlayed', itemId, played),
   resetProgress: (itemId) => call<void>('ResetProgress', itemId),

@@ -89,3 +89,22 @@ func TestAllFrontendWailsMethodsBoundOnMainApp(t *testing.T) {
 	}
 	t.Logf("verified %d exact window and service RPC bindings", len(seen))
 }
+
+func TestInitialWindowSize(t *testing.T) {
+	cases := []struct {
+		name string
+		work application.Rect
+		want [2]int
+	}{
+		{name: "large desktop", work: application.Rect{Width: 1920, Height: 1040}, want: [2]int{1240, 780}},
+		{name: "scaled laptop", work: application.Rect{Width: 1536, Height: 824}, want: [2]int{1240, 708}},
+		{name: "compact screen", work: application.Rect{Width: 1280, Height: 680}, want: [2]int{1100, 584}},
+		{name: "zero work area", work: application.Rect{}, want: [2]int{1240, 780}},
+	}
+	for _, tc := range cases {
+		w, h := initialWindowSize(tc.work)
+		if w != tc.want[0] || h != tc.want[1] {
+			t.Errorf("%s: got (%d, %d), want (%d, %d)", tc.name, w, h, tc.want[0], tc.want[1])
+		}
+	}
+}

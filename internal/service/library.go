@@ -161,6 +161,91 @@ func (a *App) searchServers(ctx context.Context, query, scopeServerID string, li
 	return result, ctx.Err()
 }
 
+func (a *App) GetAggregatedView(ctx context.Context, section string, includePrivate bool) ([]media.AggregatedServerGroup, error) {
+	section = strings.TrimSpace(section)
+	switch section {
+	case "resume", "favorites", "libraries":
+	default:
+		return nil, errors.New("不支持的聚合视图类型")
+	}
+
+	profiles, activeID := a.store.Servers()
+	if !includePrivate {
+		profiles = slices.DeleteFunc(profiles, func(p store.ServerProfile) bool {
+			return p.Private && p.ID != activeID
+		})
+	}
+	if len(profiles) == 0 {
+		return []media.AggregatedServerGroup{}, nil
+	}
+
+	var hidden map[string]bool
+	if section == "libraries" {
+		prefs := a.store.GetPreferences()
+		hidden = make(map[string]bool, len(prefs.HiddenLibraryIDs))
+		for _, id := range prefs.HiddenLibraryIDs {
+			hidden[id] = true
+		}
+	}
+
+	result := make([]media.AggregatedServerGroup, len(profiles))
+	var workers sync.WaitGroup
+	count := min(2, len(profiles))
+	for worker := range count {
+		workers.Go(func() {
+			for i := worker; i < len(profiles) && ctx.Err() == nil; i += count {
+				p := profiles[i]
+				group := media.AggregatedServerGroup{
+					ServerID:   p.ID,
+					ServerName: p.Name,
+					ServerType: p.ServerType,
+					Items:      []media.MediaItem{},
+					Libraries:  []media.LibraryView{},
+				}
+				ep, err := a.endpoint(p.ID)
+				if err != nil {
+					group.Error = "服务器连接不可用"
+					result[i] = group
+					continue
+				}
+				if group.ServerType == "" {
+					group.ServerType = ep.ServerType
+				}
+				switch section {
+				case "resume":
+					items, err := a.media.GetResumeItems(ctx, ep, 16)
+					if err != nil {
+						group.Error = "继续观看加载失败：" + err.Error()
+					} else if items != nil {
+						group.Items = items
+					}
+				case "favorites":
+					items, err := a.media.GetFavorites(ctx, ep, "", 48)
+					if err != nil {
+						group.Error = "收藏内容加载失败：" + err.Error()
+					} else if items != nil {
+						group.Items = items
+					}
+				case "libraries":
+					libs, err := a.media.GetLibraries(ctx, ep)
+					if err != nil {
+						group.Error = "媒体库加载失败：" + err.Error()
+					} else {
+						for _, lib := range libs {
+							if !hidden[ep.ServerID+":"+lib.ID] && !hidden[lib.ID] {
+								group.Libraries = append(group.Libraries, lib)
+							}
+						}
+					}
+				}
+				result[i] = group
+			}
+		})
+	}
+	workers.Wait()
+	return result, ctx.Err()
+}
+
 func (a *App) ToggleFavorite(ctx context.Context, itemID string, favorite bool) (bool, error) {
 	ep, err := a.endpoint("")
 	if err != nil {
@@ -179,6 +264,9 @@ func (a *App) MarkPlayed(ctx context.Context, itemID string, played bool) (bool,
 	}
 	if err := a.media.SetPlayed(ctx, ep, itemID, played); err != nil {
 		return false, err
+	}
+	if played {
+		_ = a.media.ResetProgress(ctx, ep, itemID)
 	}
 	return played, nil
 }

@@ -173,3 +173,9 @@ func TestDiskCachePutGetEvictAndClear(t *testing.T) {
 		t.Fatalf("expected empty cache after clear, got %+v", afterClear)
 	}
 }
+
+func TestDefaultPreferencesShowCarouselDisabled(t *testing.T) {
+	if DefaultPreferences().ShowCarousel {
+		t.Fatal("expected DefaultPreferences().ShowCarousel to be false")
+	}
+}

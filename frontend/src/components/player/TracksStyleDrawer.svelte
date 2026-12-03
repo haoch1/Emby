@@ -1,5 +1,5 @@
 <script lang="ts">
-  import DarkGlassControls from './DarkGlassControls.svelte';
+  import InspectorControl from './InspectorControl.svelte';
   import Icon from '../ui/Icon.svelte';
   import { type PlaybackSession, type PlaybackSnapshot, type SubtitleStyleConfig } from '../../lib/api';
   import type { PreviewCue } from '../../lib/utils/captionDisplay';
@@ -75,7 +75,7 @@
         onclick={() => onAlign('audio')}>人声 VAD 对齐</button>
       {#if alignment.undo}<button disabled={alignment.busy} onclick={() => onAlign('undo')}>撤销</button>{/if}
     </div>
-    <small class="detail">人声对齐会通过 FFmpeg 额外读取当前片源中最多两分钟的音频。</small>
+    <small class="detail">人声对齐会通过 FFmpeg 额外读取当前片源中最多两分钟的音频</small>
     {#if alignment.busy || alignment.summary}<output class="detail">{alignment.busy ? '正在分析时间轴…' : alignment.summary}</output>{/if}
   </section>
   <section><h3>字幕延迟</h3>
@@ -94,13 +94,13 @@
   <section><h3>字幕样式</h3>
     <div class="inspector-group">
       {#each fields as field}
-        <DarkGlassControls kind="range" label={field.label} min={field.min} max={field.max} step={field.step}
+        <InspectorControl kind="range" label={field.label} min={field.min} max={field.max} step={field.step}
           value={style[field.key]} display={style[field.key] + field.unit} {onPreview}
           onInput={value => patch(field.key, value, false)} onCommit={value => patch(field.key, value)} />
       {/each}
-      <DarkGlassControls kind="select" label="简繁转换" value={style.zhConvert} options={[['off','关闭'],['s2t','简体 → 繁體'],['t2s','繁體 → 简体']]}
+      <InspectorControl kind="select" label="简繁转换" value={style.zhConvert} options={[['off','关闭'],['s2t','简体 → 繁體'],['t2s','繁體 → 简体']]}
         onSelect={value => patch('zhConvert', value as SubtitleStyleConfig['zhConvert'])} />
-      <DarkGlassControls kind="select" label="ASS 样式" value={style.overrideAss}
+      <InspectorControl kind="select" label="ASS 样式" value={style.overrideAss}
         options={[['no','保留原样'],['scale','仅缩放'],['force','覆盖样式'],['strip','移除样式']]} onSelect={value => patch('overrideAss', value)} />
       <label class="color-row">主字幕颜色<input type="color" value={style.primaryColor} onchange={e => patch('primaryColor', e.currentTarget.value)} /></label>
       <label class="color-row">副字幕颜色<input type="color" value={style.secondaryColor} onchange={e => patch('secondaryColor', e.currentTarget.value)} /></label>

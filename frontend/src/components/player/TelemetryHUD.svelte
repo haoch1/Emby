@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '../ui/Icon.svelte';
   import { isDemoMode, type PlaybackTelemetry } from '../../lib/api';
-  import { formatChannelsLabel, formatWireSpeedMBs, formatBitrateBadge } from '../../lib/utils/playbackFormats';
+  import { formatChannelsLabel, formatWireSpeedMBs, formatBitrateBadge } from '../../lib/utils/format';
   let { stats, badges, line, onClose }: {
     stats: Partial<PlaybackTelemetry>; badges: string[]; line: string; onClose: () => void;
   } = $props();

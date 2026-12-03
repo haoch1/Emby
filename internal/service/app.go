@@ -95,7 +95,7 @@ func New(opts Options) (*App, error) {
 		netMgr: manager, gateway: gw, media: mc, danmaku: danmaku.NewClient(manager),
 		history: records.NewHistory(config), options: opts, ctx: ctx, cancel: cancel,
 		lineTests:  make(map[string]map[string]lineSample),
-		artworkSem: make(chan struct{}, 4),
+		artworkSem: make(chan struct{}, 8),
 	}
 	a.log("INFO", "runtime", "后端服务已启动")
 	return a, nil
@@ -187,7 +187,11 @@ func ArtworkMiddleware(a *App, next http.Handler) http.Handler {
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=86400")
+		cacheControl := "private, max-age=86400"
+		if tag != "" {
+			cacheControl = "private, max-age=604800, immutable"
+		}
+		w.Header().Set("Cache-Control", cacheControl)
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 	})
 }

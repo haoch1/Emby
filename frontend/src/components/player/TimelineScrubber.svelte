@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ChapterInfo } from '../../lib/api/types';
-  import { formatPlayerClock } from '../../lib/utils/playbackFormats';
+  import { formatPlayerClock } from '../../lib/utils/format';
 
   let {
     currentTime,

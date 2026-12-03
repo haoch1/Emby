@@ -202,6 +202,13 @@ func (c *Client) AuthenticateToken(ctx context.Context, serverURL, token, userID
 
 type publicInfo struct{ ID, ServerName, ProductName string }
 
+func serverType(raw string) string {
+	if strings.Contains(strings.ToLower(raw), "jellyfin") {
+		return "jellyfin"
+	}
+	return "emby"
+}
+
 func (c *Client) publicServerInfo(ctx context.Context, address string) (publicInfo, string, error) {
 	base, err := normalizeBaseURL(address)
 	if err != nil {
@@ -1126,6 +1133,15 @@ func (c *Client) mapItems(ep Endpoint, dtos []rawItemDTO) []MediaItem {
 	return out
 }
 
+func isMultiItemContainer(itemType string) bool {
+	switch itemType {
+	case "Series", "Season", "BoxSet", "Folder", "Playlist":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 	item := MediaItem{ID: d.ID, ServerID: ep.ServerID, Name: d.Name, OriginalTitle: d.OriginalTitle, Type: d.Type,
 		Overview: d.Overview, Year: d.ProductionYear, PremiereDate: d.PremiereDate, RuntimeTicks: d.RunTimeTicks,
@@ -1144,7 +1160,9 @@ func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 	}
 	if d.UserData != nil {
 		item.PositionTicks = d.UserData.PlaybackPositionTicks
-		item.UnplayedCount = d.UserData.UnplayedItemCount
+		if isMultiItemContainer(d.Type) {
+			item.UnplayedCount = d.UserData.UnplayedItemCount
+		}
 		item.Played = d.UserData.Played
 		item.IsFavorite = d.UserData.IsFavorite
 	}

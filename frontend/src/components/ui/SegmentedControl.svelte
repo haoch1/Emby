@@ -39,6 +39,8 @@
   }
 
   $effect(() => {
+    void value;
+    void options.length;
     measure();
     if (!ready && thumbW > 0) {
       const frame = requestAnimationFrame(() => {
@@ -58,26 +60,49 @@
     }
     return () => ro.disconnect();
   });
+
+  function onKeydown(event: KeyboardEvent, idx: number) {
+    if (!options.length) return;
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % options.length;
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + options.length) % options.length;
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = options.length - 1;
+    else return;
+    event.preventDefault();
+    const nextOpt = options[nextIdx];
+    onchange(nextOpt.value);
+    btnEls[nextOpt.value]?.focus();
+  }
 </script>
 
-<div bind:this={trackEl} class="donby-seg" class:full-width={fullWidth} class:seg-s={size === 's'} role="tablist" aria-label={ariaLabel}>
+<div
+  bind:this={trackEl}
+  class="ui-seg"
+  class:full-width={fullWidth}
+  class:seg-s={size === 's'}
+  role="tablist"
+  aria-label={ariaLabel}
+>
   {#if thumbW > 0}
     <span
-      class="donby-seg-thumb"
+      class="ui-seg-thumb"
       class:ready
       style={`transform:translateX(${thumbX}px);width:${thumbW}px;`}
       aria-hidden="true"
     ></span>
   {/if}
-  {#each options as opt (opt.value)}
+  {#each options as opt, i (opt.value)}
     <button
       bind:this={btnEls[opt.value]}
       type="button"
       role="tab"
+      tabindex={value === opt.value ? 0 : -1}
       aria-selected={value === opt.value}
-      class="donby-seg-btn"
+      class="ui-seg-btn"
       class:active={value === opt.value}
       onclick={() => onchange(opt.value)}
+      onkeydown={(e) => onKeydown(e, i)}
     >
       {opt.label}
     </button>
@@ -85,47 +110,48 @@
 </div>
 
 <style>
-  .donby-seg {
+  .ui-seg {
     position: relative;
     display: inline-flex;
     align-items: center;
     align-self: flex-start;
     width: fit-content;
+    max-width: 100%;
     padding: 3px;
-    border-radius: 9px;
+    border-radius: var(--r-md);
     background: var(--segmented-bg);
     border: 1px solid var(--border-subtle);
     flex-shrink: 0;
   }
 
-  .donby-seg.full-width {
+  .ui-seg.full-width {
     display: flex;
     width: 100%;
   }
 
-  .donby-seg.full-width .donby-seg-btn {
+  .ui-seg.full-width .ui-seg-btn {
     flex: 1;
     justify-content: center;
   }
 
-  .donby-seg-thumb {
+  .ui-seg-thumb {
     position: absolute;
     top: 3px;
     bottom: 3px;
     left: 0;
     border-radius: 7px;
     background: var(--accent);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+    box-shadow: var(--shadow-xs);
     pointer-events: none;
   }
 
-  .donby-seg-thumb.ready {
+  .ui-seg-thumb.ready {
     transition:
       transform var(--dur-fast) var(--ease-spring),
       width var(--dur-fast) var(--ease-spring);
   }
 
-  .donby-seg-btn {
+  .ui-seg-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -140,17 +166,16 @@
     transition: color var(--dur-fast) var(--ease-out);
   }
 
-  .donby-seg.seg-s .donby-seg-btn {
+  .ui-seg.seg-s .ui-seg-btn {
     height: 24px;
     padding: 0 10px;
-    font-size: 12px;
   }
 
-  .donby-seg-btn:hover:not(.active) {
+  .ui-seg-btn:hover:not(.active) {
     color: var(--ink-1);
   }
 
-  .donby-seg-btn.active {
+  .ui-seg-btn.active {
     color: var(--accent-fg);
     font-weight: 700;
   }

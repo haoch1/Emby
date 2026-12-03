@@ -1,11 +1,11 @@
 <script lang="ts">
-  import DarkGlassControls from './DarkGlassControls.svelte';
+  import InspectorControl from './InspectorControl.svelte';
   import { errorMessage } from '../../lib/api';
-  import { appStore } from '../../lib/stores/app.svelte';
-  import { themeStore } from '../../lib/stores/theme.svelte';
+  import { uiStore } from '../../lib/stores/ui.svelte';
+  import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { parseDanmakuBlockRules } from '../../lib/utils/danmakuDisplay';
 
-  let prefs = $derived(themeStore.prefs.danmaku);
+  let prefs = $derived(preferencesStore.prefs.danmaku);
   let rules = $derived(parseDanmakuBlockRules(prefs.blockKeywords));
   let ranges = [
     { key: 'opacity', name: '不透明度', min: 0.1, max: 1, step: 0.05, unit: '%' },
@@ -16,19 +16,19 @@
     { key: 'offsetSeconds', name: '时间偏移', min: -120, max: 120, step: 0.1, unit: ' s' },
   ] as const;
   function change(patch: Partial<typeof prefs>) {
-    void themeStore.set('danmaku', { ...prefs, ...patch }).catch(err => appStore.showToast(errorMessage(err), 'error'));
+    void preferencesStore.set('danmaku', { ...prefs, ...patch }).catch(err => uiStore.showToast(errorMessage(err), 'error'));
   }
 </script>
 
 <section><h3>显示设置</h3>
   <div class="inspector-group">
     {#each ranges as field}
-      <DarkGlassControls kind="range" label={field.name} min={field.min} max={field.max} step={field.step}
+      <InspectorControl kind="range" label={field.name} min={field.min} max={field.max} step={field.step}
         value={prefs[field.key]} display={(field.unit === '%' ? Math.round(prefs[field.key] * 100) : prefs[field.key]) + field.unit}
         onInput={value => change({ [field.key]: value })} />
     {/each}
-    <DarkGlassControls kind="switch" label="密度热力图" checked={prefs.showHeatmap} onToggle={showHeatmap => change({ showHeatmap })} />
-    <DarkGlassControls kind="switch" label="粗体" checked={prefs.bold} onToggle={bold => change({ bold })} />
+    <InspectorControl kind="switch" label="密度热力图" checked={prefs.showHeatmap} onToggle={showHeatmap => change({ showHeatmap })} />
+    <InspectorControl kind="switch" label="粗体" checked={prefs.bold} onToggle={bold => change({ bold })} />
   </div>
 </section>
 <section><h3><label for="dm-blocklist">屏蔽词与正则表达式</label></h3>

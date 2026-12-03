@@ -189,10 +189,6 @@ func (a *App) SwitchServer(serverID string) (SessionState, error) {
 	return a.GetSession()
 }
 
-func (a *App) ParseServerText(raw string) (media.ParsedServerHint, error) {
-	return media.ParseServerText(raw)
-}
-
 func (a *App) ListServerLines(serverID string) ([]store.ServerLine, error) {
 	p, found := a.store.FindServer(serverID)
 	if !found {

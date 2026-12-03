@@ -1,20 +1,16 @@
 <script lang="ts">
-  import { appStore } from '../../lib/stores/app.svelte';
+  import { uiStore } from '../../lib/stores/ui.svelte';
   import Icon from '../ui/Icon.svelte';
 </script>
 
-{#if appStore.toast}
-  {#key appStore.toast.id}
+{#if uiStore.toast}
+  {#key uiStore.toast.id}
     <div class="toast-host" role="status" aria-live="polite">
-      <div class="toast-pill glass-capsule" class:error={appStore.toast.tone === 'error'}>
-        <span class="toast-icon" class:err={appStore.toast.tone === 'error'}>
-          {#if appStore.toast.tone === 'error'}
-            <Icon name="alert-circle" size={15} filled />
-          {:else}
-            <Icon name="info" size={15} filled />
-          {/if}
+      <div class="toast-pill" class:error={uiStore.toast.tone === 'error'}>
+        <span class="toast-icon" class:err={uiStore.toast.tone === 'error'}>
+          <Icon name={uiStore.toast.tone === 'error' ? 'alert-circle' : 'info'} size={15} filled />
         </span>
-        <span class="toast-text">{appStore.toast.text}</span>
+        <span class="toast-text">{uiStore.toast.text}</span>
       </div>
     </div>
   {/key}
@@ -35,12 +31,17 @@
     align-items: center;
     gap: 8px;
     padding: 8px 16px;
-    max-width: min(460px, calc(100vw - 40px));
+    max-width: min(460px, calc(100vw - 32px));
+    border-radius: var(--r-pill);
+    background: var(--popover-bg);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
     font-size: 13px;
     font-weight: 600;
     color: var(--ink-1);
-    box-shadow: var(--popover-shadow);
-    animation: donby-fade-in 180ms var(--ease-out);
+    animation: app-fade-in 180ms var(--ease-out);
   }
 
   .toast-icon {
@@ -51,12 +52,18 @@
   }
 
   .toast-icon.err {
-    color: var(--danger);
+    color: var(--status-danger);
   }
 
   .toast-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  @media (max-width: 639px) {
+    .toast-host {
+      bottom: calc(var(--mobile-nav-height) + 12px);
+    }
   }
 </style>

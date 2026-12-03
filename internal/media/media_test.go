@@ -191,3 +191,33 @@ func TestDecodeSubtitleTextPreservesNativeTimingAndGB18030(t *testing.T) {
 		t.Fatalf("decoded subtitle = %q, %v", text, err)
 	}
 }
+
+func TestMapRawItemRestrictsUnplayedCountToContainers(t *testing.T) {
+	client := NewClient(netx.NewManager(netx.Policy{}))
+	ep := Endpoint{ServerID: "s1"}
+
+	cases := []struct {
+		itemType string
+		want     int
+	}{
+		{"Series", 7},
+		{"Season", 7},
+		{"BoxSet", 7},
+		{"Movie", 0},
+		{"Episode", 0},
+	}
+
+	for _, tc := range cases {
+		item := client.mapRawItem(ep, rawItemDTO{
+			ID:   "id-" + tc.itemType,
+			Name: tc.itemType,
+			Type: tc.itemType,
+			UserData: &rawUserDataDTO{
+				UnplayedItemCount: 7,
+			},
+		})
+		if item.UnplayedCount != tc.want {
+			t.Errorf("type %s: got UnplayedCount=%d, want %d", tc.itemType, item.UnplayedCount, tc.want)
+		}
+	}
+}

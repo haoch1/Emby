@@ -200,6 +200,16 @@ type SearchGroup struct {
 	Error      string      `json:"error,omitempty"`
 }
 
+// AggregatedServerGroup holds one server's slice of a multi-server aggregated view.
+type AggregatedServerGroup struct {
+	ServerID   string        `json:"serverId"`
+	ServerName string        `json:"serverName"`
+	ServerType string        `json:"serverType"`
+	Items      []MediaItem   `json:"items"`
+	Libraries  []LibraryView `json:"libraries"`
+	Error      string        `json:"error,omitempty"`
+}
+
 type HomeShelf struct {
 	LibraryID string      `json:"libraryId"`
 	Title     string      `json:"title"`

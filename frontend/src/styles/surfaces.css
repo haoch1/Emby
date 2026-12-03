@@ -1,0 +1,174 @@
+/* Minimal Shared Structural Primitives, Overlays & Utilities */
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.selectable {
+  user-select: text;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--skeleton-a) 25%, var(--skeleton-b) 50%, var(--skeleton-a) 75%);
+  background-size: 200% 100%;
+  animation: app-shimmer 1.5s ease-in-out infinite;
+  border-radius: var(--r-md);
+}
+
+/* Shared Smoked Overlay Badges on Video/Poster Artwork */
+.smoked-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--badge-smoked-bg);
+  border: none;
+  box-shadow:
+    inset 0 0.5px 0 var(--badge-smoked-highlight),
+    0 2px 8px rgba(0, 0, 0, 0.22);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+}
+
+.smoked-pill {
+  border-radius: var(--r-pill);
+  padding: 0 8px;
+}
+
+/* Floating Popovers (bits-ui Popover.Content) */
+.emby-popover {
+  z-index: 95;
+  min-width: 196px;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  background: var(--glass-sheen), var(--popover-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0.5px var(--window-top-highlight),
+    var(--shadow-lg);
+  color: var(--ink-1);
+  backdrop-filter: blur(32px) saturate(195%);
+  -webkit-backdrop-filter: blur(32px) saturate(195%);
+  animation: app-popover-in var(--dur-fast) var(--ease-out);
+  outline: none;
+}
+
+.popover-heading {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink-3);
+}
+
+.popover-divider {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--separator);
+}
+
+.popover-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-1);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.popover-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.popover-item.selected {
+  background: var(--accent-soft);
+  font-weight: 700;
+}
+
+/* Dialog Scrim & Content (bits-ui Dialog) */
+.emby-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: var(--scrim-modal);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.emby-dialog {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 121;
+  width: min(460px, calc(100vw - 28px));
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--dialog-glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0.5px var(--window-top-highlight),
+    var(--shadow-lg);
+  backdrop-filter: blur(36px) saturate(195%);
+  -webkit-backdrop-filter: blur(36px) saturate(195%);
+  color: var(--ink-1);
+  animation: app-sheet-in 240ms var(--ease-spring);
+  outline: none;
+}
+
+.emby-dialog.size-sm {
+  width: min(400px, calc(100vw - 28px));
+}
+
+.emby-dialog.size-lg {
+  width: min(580px, calc(100vw - 28px));
+}
+
+.emby-dialog.size-xl {
+  width: min(820px, calc(100vw - 28px));
+}
+
+/* Page Shell Container */
+.page-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+}
+
+@media (max-width: 639px) {
+  .page-shell {
+    padding-bottom: calc(var(--mobile-nav-height) + 16px);
+  }
+}

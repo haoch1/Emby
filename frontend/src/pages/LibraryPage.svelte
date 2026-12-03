@@ -1,13 +1,19 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { emby, errorMessage, type LibraryQuery, type MediaItem } from '../lib/api';
+  import { mediaCache } from '../lib/stores/mediaCache';
+  import { router } from '../lib/stores/router.svelte';
+  import { sessionStore } from '../lib/stores/session.svelte';
+  import { createRefreshSpin } from '../lib/utils/spin.svelte';
   import PosterCard from '../components/media/PosterCard.svelte';
-  import WindowControls from '../components/shell/WindowControls.svelte';
+  import PageHeader from '../components/shell/PageHeader.svelte';
+  import Button from '../components/ui/Button.svelte';
   import Icon from '../components/ui/Icon.svelte';
+  import IconButton from '../components/ui/IconButton.svelte';
+  import Input from '../components/ui/Input.svelte';
   import SegmentedControl from '../components/ui/SegmentedControl.svelte';
   import SelectMenu from '../components/ui/SelectMenu.svelte';
-  import { emby, errorMessage, type MediaItem, type LibraryQuery } from '../lib/api';
-  import { appStore } from '../lib/stores/app.svelte';
-  import { router } from '../lib/stores/router.svelte';
+  import StateView from '../components/ui/StateView.svelte';
 
   const library = $derived(router.selectedLibrary);
   const modes = [
@@ -21,6 +27,7 @@
     { value: 'premiere', label: '上映日期' },
     { value: 'rating', label: '评分' },
   ];
+
   let filter = $state('all');
   let genre = $state('');
   let year = $state('');
@@ -39,40 +46,61 @@
   let error = $state('');
   let facetError = $state('');
   let facetsBusy = $state(false);
-  let refreshBusy = $derived(busy || facetsBusy);
   let reload = $state(0);
-  let spinTurns = $state(0);
-  let spinRequest = $state<number | null>(null);
 
-  function refreshPage() {
-    spinTurns += 1;
-    spinRequest = spinTurns;
-    reload++;
-  }
+  let refreshBusy = $derived(busy || facetsBusy);
+  const spin = createRefreshSpin(() => refreshBusy);
+  let hasActiveFilters = $derived(filter !== 'all' || Boolean(genre) || Boolean(year) || Boolean(query));
 
   let generation = 0;
   let scroll: HTMLElement;
   const pageSize = 60;
 
+  function refreshPage() {
+    spin.trigger();
+    reload++;
+  }
+
+  function resetFilters() {
+    filter = 'all';
+    genre = '';
+    year = '';
+    query = '';
+  }
+
   $effect(() => {
     const value = query.trim();
-    const timer = setTimeout(() => (term = value), 200);
+    if (!value) {
+      term = '';
+      return;
+    }
+    const timer = setTimeout(() => (term = value), 160);
     return () => clearTimeout(timer);
   });
 
   $effect(() => {
     const id = library?.id;
-    reload;
+    const sid = library?.serverId || sessionStore.session?.serverId || '';
+    void reload;
     let current = true;
-    genres = [];
-    years = [];
     facetError = '';
-    facetsBusy = !!id;
-    if (id)
+    if (id) {
+      const fKey = `${sid}:${id}`;
+      const cached = mediaCache.libraryFilters.peek(fKey);
+      if (cached) {
+        genres = cached.value.genres ?? [];
+        years = cached.value.years ?? [];
+        facetsBusy = false;
+      } else {
+        genres = [];
+        years = [];
+        facetsBusy = true;
+      }
       emby
         .getLibraryFilters(id)
         .then((page) => {
           if (current) {
+            mediaCache.libraryFilters.set(fKey, page);
             genres = page.genres ?? [];
             years = page.years ?? [];
           }
@@ -83,6 +111,11 @@
         .finally(() => {
           if (current) facetsBusy = false;
         });
+    } else {
+      genres = [];
+      years = [];
+      facetsBusy = false;
+    }
     return () => {
       current = false;
     };
@@ -101,46 +134,51 @@
 
   $effect(() => {
     const options = criteria;
-    appStore.dataRevision;
-    reload;
+    const sid = library?.serverId || sessionStore.session?.serverId || '';
+    const cacheKey = `${sid}:${JSON.stringify(options)}`;
+    void sessionStore.dataRevision;
+    void reload;
     const version = ++generation;
-    items = [];
-    count = 0;
-    offset = 0;
-    more = false;
     error = '';
     busy = false;
+    const cached = options.libraryId ? mediaCache.libraryPage.peek(cacheKey) : null;
+    if (cached) {
+      items = cached.value.items;
+      count = cached.value.total;
+      offset = cached.value.items.length;
+      more = offset < count;
+    } else {
+      items = [];
+      count = 0;
+      offset = 0;
+      more = false;
+    }
     scroll?.scrollTo({ top: 0 });
-    if (options.libraryId) untrack(() => void fetchPage(version));
+    if (options.libraryId) untrack(() => void fetchPage(version, cacheKey, true));
     return () => {
       generation++;
     };
   });
 
-  $effect(() => {
-    if (spinRequest === null) return;
-    if (!refreshBusy) {
-      spinRequest = null;
-      return;
-    }
-    const timer = setInterval(() => {
-      if (refreshBusy) spinTurns += 1;
-    }, 920);
-    return () => clearInterval(timer);
-  });
-
-  async function fetchPage(version: number) {
-    if (busy || version !== generation) return;
+  async function fetchPage(version: number, cacheKey = '', reset = false) {
+    if ((busy && !reset) || version !== generation) return;
     busy = true;
     error = '';
+    const startOffset = reset ? 0 : offset;
     try {
-      const request: LibraryQuery = { ...criteria, start: offset, limit: pageSize };
+      const request: LibraryQuery = { ...criteria, start: startOffset, limit: pageSize };
       const page = await emby.getLibraryItems(request);
       if (version !== generation) return;
       const next = page.items ?? [];
-      const seen = new Set(items.map((item) => item.id));
-      items = [...items, ...next.filter((item) => !seen.has(item.id) && seen.add(item.id))];
-      offset += next.length;
+      if (reset) {
+        items = next;
+        offset = next.length;
+        if (cacheKey) mediaCache.libraryPage.set(cacheKey, { items: next, total: page.total });
+      } else {
+        const seen = new Set(items.map((item) => item.id));
+        items = [...items, ...next.filter((item) => !seen.has(item.id) && seen.add(item.id))];
+        offset = startOffset + next.length;
+      }
       count = page.total;
       more = next.length > 0 && offset < count;
     } catch (err) {
@@ -153,8 +191,9 @@
   function watchEnd(node: HTMLElement) {
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting) && more && !busy && !error)
+        if (entries.some((entry) => entry.isIntersecting) && more && !busy && !error) {
           void fetchPage(generation);
+        }
       },
       { root: scroll, rootMargin: '240px' },
     );
@@ -163,36 +202,147 @@
   }
 </script>
 
-<div class="page-shell library">
-  <header class="page-topbar bordered window-drag">
-    <button class="toolbar-circle-btn" title="返回媒体库首页" aria-label="返回媒体库首页" onclick={() => router.closeLibrary()}><Icon name="chevron-left" size={15} strokeWidth={2.2}/></button>
-    <h1>{library?.name ?? '媒体库'}</h1><span class="count">{count}</span><span class="page-topbar-spacer"></span>
-    <button class="toolbar-circle-btn" aria-label="刷新媒体库" onclick={refreshPage}><span class="refresh-glyph" style:transform={`rotate(${spinTurns * 360}deg)`}><Icon name="refresh" size={16}/></span></button>
-    <button class="toolbar-circle-btn" aria-label="筛选与排序" aria-expanded={showFilters} onclick={() => showFilters = !showFilters}><Icon name="filter" size={15}/></button>
-    <div class="search-pill no-drag" role="search"><Icon name="search" size={14}/><input aria-label="搜索媒体库" placeholder="搜索媒体库" bind:value={query}/>
-      {#if query}<button aria-label="清除搜索" onclick={() => query = ''}><Icon name="x" size={12}/></button>{/if}
-    </div><WindowControls/>
-  </header>
+<div class="page-shell">
+  <PageHeader
+    title={library?.name ?? '媒体库'}
+    count={count > 0 ? count : undefined}
+    bordered
+    backLabel="返回媒体库首页"
+    onBack={() => router.closeLibrary()}
+  >
+    {#snippet actions()}
+      <IconButton label="刷新媒体库" onclick={refreshPage}>
+        <span class="refresh-glyph" style:transform={`rotate(${spin.turns * 360}deg)`}>
+          <Icon name="refresh" size={16} />
+        </span>
+      </IconButton>
+
+      <IconButton
+        label="筛选与排序"
+        active={showFilters}
+        expanded={showFilters}
+        onclick={() => (showFilters = !showFilters)}
+      >
+        <Icon name="filter" size={15} />
+      </IconButton>
+
+      <div class="lib-search-wrap" role="search">
+        <Input
+          size="sm"
+          pill
+          leadingIcon="search"
+          clearable
+          ariaLabel="搜索媒体库"
+          placeholder="搜索媒体库"
+          bind:value={query}
+        />
+      </div>
+    {/snippet}
+  </PageHeader>
+
   {#if showFilters}
     <div class="filters">
-      <SegmentedControl options={modes} value={filter} onchange={v => filter = v} ariaLabel="观看状态" size="s"/>
-      <SelectMenu options={[{ value:'', label:'全部类型' }, ...genres.map(g => ({ value:g,label:g }))]} value={genre} onchange={v => genre = v} width="104px" size="s" ariaLabel="类型"/>
-      <SelectMenu options={[{ value:'', label:'全部年份' }, ...years.map(y => ({ value:String(y),label:String(y) }))]} value={year} onchange={v => year = v} width="94px" size="s" ariaLabel="年份"/>
-      <SelectMenu options={sorts} value={sort} onchange={v => sort = v} width="105px" size="s" ariaLabel="排序"/>
-      <button class="order" aria-label="切换排序方向" onclick={() => asc = !asc}><Icon name="sort" size={13}/>{asc ? '升序' : '降序'}</button>
-      {#if facetError}<button title={facetError} onclick={() => reload++}>重试筛选项</button>{/if}
+      <SegmentedControl
+        options={modes}
+        value={filter}
+        onchange={(v) => (filter = v)}
+        ariaLabel="观看状态"
+        size="s"
+      />
+      <SelectMenu
+        options={[{ value: '', label: '全部类型' }, ...genres.map((g) => ({ value: g, label: g }))]}
+        value={genre}
+        onchange={(v) => (genre = v)}
+        width="108px"
+        size="s"
+        pill
+        ariaLabel="类型"
+      />
+      <SelectMenu
+        options={[
+          { value: '', label: '全部年份' },
+          ...years.map((y) => ({ value: String(y), label: String(y) })),
+        ]}
+        value={year}
+        onchange={(v) => (year = v)}
+        width="98px"
+        size="s"
+        pill
+        ariaLabel="年份"
+      />
+      <SelectMenu
+        options={sorts}
+        value={sort}
+        onchange={(v) => (sort = v)}
+        width="108px"
+        size="s"
+        pill
+        ariaLabel="排序"
+      />
+      <Button
+        variant="secondary"
+        size="sm"
+        pill
+        ariaLabel="切换排序方向"
+        onclick={() => (asc = !asc)}
+      >
+        <Icon name="sort" size={13} />
+        <span>{asc ? '升序' : '降序'}</span>
+      </Button>
+      {#if hasActiveFilters}
+        <Button variant="ghost" size="sm" pill onclick={resetFilters}>清除筛选</Button>
+      {/if}
+      {#if facetError}
+        <Button variant="ghost" size="sm" pill title={facetError} onclick={() => reload++}>
+          重试筛选项
+        </Button>
+      {/if}
     </div>
   {/if}
-  <div class="grid-scroll donby-scroll" bind:this={scroll} aria-busy={busy}>
-    <div class="grid">
-      {#each items as item (item.id)}<div class="poster"><PosterCard {item} fluid onOpen={i => router.openDetail(i)}/></div>{/each}
-    </div>
-    {#if error}<div class="state" role="alert">{error}<button onclick={() => fetchPage(generation)}>重试</button></div>
-    {:else if busy}<p class="state" role="status">正在载入…</p>
-    {:else if more}<button class="load-more" use:watchEnd onclick={() => fetchPage(generation)}>载入更多</button>
-    {:else if !items.length}<div class="state"><Icon name="filter" size={28} strokeWidth={1.85}/><strong>没有符合条件的媒体</strong>
-      {#if filter !== 'all' || genre || year || query}<button onclick={() => { filter = 'all'; genre = ''; year = ''; query = ''; }}>清除筛选</button>{/if}
-    </div>{/if}
+
+  <div class="grid-scroll app-scroll" bind:this={scroll} aria-busy={busy}>
+    {#if busy && !items.length}
+      <div class="grid">
+        {#each Array(12) as _, idx (idx)}
+          <div class="skeleton skel-poster"></div>
+        {/each}
+      </div>
+    {:else}
+      <div class="grid">
+        {#each items as item, idx (item.id)}
+          <div class="poster-cell">
+            <PosterCard {item} fluid eager={idx < 8} onOpen={(i) => router.openDetail(i)} />
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if error}
+      <StateView
+        kind="error"
+        title="加载失败"
+        description={error}
+        actionLabel="重试"
+        compact
+        onAction={() => void fetchPage(generation)}
+      />
+    {:else if busy && items.length}
+      <p class="loading-more" role="status">正在载入更多…</p>
+    {:else if more}
+      <div class="more-wrap" use:watchEnd>
+        <Button variant="secondary" size="sm" pill onclick={() => void fetchPage(generation)}>
+          载入更多
+        </Button>
+      </div>
+    {:else if !busy && !items.length}
+      <StateView
+        kind="empty"
+        icon="filter"
+        title="没有符合条件的媒体"
+        actionLabel={hasActiveFilters ? '清除筛选' : ''}
+        onAction={hasActiveFilters ? resetFilters : undefined}
+      />
+    {/if}
   </div>
 </div>
 
@@ -203,132 +353,62 @@
     transform-origin: center;
     transition: transform 960ms cubic-bezier(0.32, 0.08, 0.24, 1);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .refresh-glyph { transition: none; }
-  }
-  .library header {
-    padding-right: 18px;
-    height: 52px;
-    gap: 9px;
-  }
-  h1 {
+
+  .lib-search-wrap {
+    width: clamp(110px, 18vw, 210px);
     min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: 16px;
-    letter-spacing: -0.018em;
   }
-  .count,
-  .state {
-    color: var(--ink-2);
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-  }
-  .search-pill,
-  .order {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    background: var(--glass-bg);
-    border: 1px solid var(--glass-border);
-    box-shadow: var(--glass-shadow);
-    border-radius: 999px;
-    color: var(--ink-2);
-    backdrop-filter: blur(24px) saturate(180%);
-  }
-  .search-pill {
-    height: 32px;
-    padding: 0 10px;
-    width: clamp(84px, 16vw, 200px);
-    min-width: 0;
-    transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
-  }
-  .search-pill:focus-within {
-    outline: none;
-    border-color: var(--focus-border);
-    box-shadow: 0 0 0 2px var(--focus-ring), var(--glass-shadow);
-  }
-  .search-pill input,
-  .search-pill input:focus-visible {
-    outline: none !important;
-    box-shadow: none !important;
-    border: 0;
-    background: transparent;
-    color: var(--ink-1);
-    width: 0;
-    flex: 1;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 550;
-  }
-  .search-pill button {
-    display: grid;
-    place-items: center;
-  }
+
   .filters {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    padding: 12px 24px 4px;
+    padding: 12px var(--page-pad-x) 4px;
+    flex-shrink: 0;
   }
-  .filters :global(.donby-sel-trigger) {
-    border-radius: 999px;
-  }
-  .order {
-    padding: 0 10px;
-    height: 30px;
-    font-size: 12px;
-    font-weight: 600;
-  }
+
   .grid-scroll {
     flex: 1;
     min-height: 0;
-    overflow: auto;
-    padding: 18px 24px 30px;
+    padding: 16px var(--page-pad-x) 36px;
   }
+
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(146px * var(--poster-scale, 1))), 1fr));
-    gap: 22px 16px;
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(min(100%, calc(146px * var(--poster-scale, 1))), 1fr)
+    );
+    gap: 20px 16px;
   }
-  .poster {
+
+  .skel-poster {
+    aspect-ratio: 2 / 3;
+    border-radius: var(--r-md);
+  }
+
+  .poster-cell {
     min-width: 0;
-    animation: appear 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: app-fade-in 240ms var(--ease-spring) both;
   }
-  @keyframes appear {
-    from {
-      opacity: 0;
-      transform: translateY(5px);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .poster {
-      animation: none;
-    }
-  }
-  .state {
-    display: grid;
-    place-items: center;
-    gap: 12px;
-    padding: 44px 16px;
+
+  .loading-more {
     text-align: center;
+    padding: 20px;
+    color: var(--ink-2);
+    font-size: 12.5px;
   }
-  .state button,
-  .load-more {
-    background: var(--surface-hover);
-    border-radius: 999px;
-    padding: 7px 15px;
-    font-size: 12px;
-    font-weight: 600;
+
+  .more-wrap {
+    display: flex;
+    justify-content: center;
+    margin-top: 20px;
   }
-  .load-more {
-    display: block;
-    margin: 16px auto 0;
+
+  @media (max-width: 639px) {
+    .lib-search-wrap {
+      width: 132px;
+    }
   }
 </style>

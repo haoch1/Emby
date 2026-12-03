@@ -1,6 +1,7 @@
 <script lang="ts">
   import Slider from '../../components/ui/Slider.svelte';
-  import PreferenceRow from './PreferenceRow.svelte';
+  import SettingsRow from './SettingsRow.svelte';
+
   let {
     label,
     value,
@@ -21,16 +22,20 @@
     onchange: (next: number) => void;
   } = $props();
 </script>
-<PreferenceRow {label}>
-  <Slider {value} {min} {max} {step} {onchange} {label}/>
-  <span>{percent ? Math.round(value * 100) + '%' : Number(value.toFixed(2)) + unit}</span>
-</PreferenceRow>
+
+<SettingsRow {label}>
+  <Slider {value} {min} {max} {step} {onchange} {label} />
+  <span class="range-val tnum">
+    {percent ? Math.round(value * 100) + '%' : Number(value.toFixed(2)) + unit}
+  </span>
+</SettingsRow>
+
 <style>
-  span {
+  .range-val {
     min-width: 44px;
     text-align: right;
     color: var(--ink-2);
-    font-size: 11.5px;
-    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 600;
   }
 </style>

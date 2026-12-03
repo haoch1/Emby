@@ -1,8 +1,8 @@
 <script lang="ts">
-  import DarkGlassControls from './DarkGlassControls.svelte';
+  import InspectorControl from './InspectorControl.svelte';
   import { errorMessage } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
-  import { themeStore } from '../../lib/stores/theme.svelte';
+  import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import DanmakuSearch from './DanmakuSearch.svelte';
   import DanmakuDisplayMenu from './DanmakuDisplayMenu.svelte';
   let { title, enabled, onToggle, preview, count }: { title: string; preview: boolean; count: number; enabled: boolean; onToggle: () => void } = $props();
@@ -29,9 +29,9 @@
 
 <section><h3>弹幕播放</h3>
   <div class="inspector-group">
-    <DarkGlassControls kind="switch" label="显示弹幕" checked={enabled} {onToggle} />
-    <DarkGlassControls kind="switch" label="自动匹配" checked={themeStore.prefs.danmaku.autoMatch}
-      onToggle={autoMatch => themeStore.set('danmaku', { ...themeStore.prefs.danmaku, autoMatch }).catch(err => error = errorMessage(err))} />
+    <InspectorControl kind="switch" label="显示弹幕" checked={enabled} {onToggle} />
+    <InspectorControl kind="switch" label="自动匹配" checked={preferencesStore.prefs.danmaku.autoMatch}
+      onToggle={autoMatch => preferencesStore.set('danmaku', { ...preferencesStore.prefs.danmaku, autoMatch }).catch(err => error = errorMessage(err))} />
   </div>
 </section>
 <section><h3>DandanPlay v2</h3>

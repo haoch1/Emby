@@ -109,7 +109,7 @@ func DefaultSubtitleStyle() SubtitleStyleConfig {
 
 func DefaultPreferences() Preferences {
 	return Preferences{
-		Theme: "system", ShowCarousel: true, ShowRatingBadges: true, ShowUnplayedBadges: true,
+		Theme: "system", ShowCarousel: false, ShowRatingBadges: true, ShowUnplayedBadges: true,
 		PosterScale: "standard", HiddenLibraryIDs: []string{}, HardwareDecode: true,
 		ColorPipeline: ColorPipeline{DynamicRange: "auto", ToneMapping: "auto", RangeBoost: "off", ColorMode: "standard"},
 		DefaultSpeed:  1, SeekStepSeconds: 10, AutoPlayNext: true, Subtitle: DefaultSubtitleStyle(),

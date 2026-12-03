@@ -96,15 +96,51 @@ func run() error {
 		return err
 	}
 	prefs, _ := svc.GetPreferences()
+	primary := applicationApp.Screen.GetPrimary()
+	var workArea application.Rect
+	if primary != nil {
+		workArea = primary.WorkArea
+	}
+	winW, winH := initialWindowSize(workArea)
 	d.window = applicationApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "Emby", Frameless: true, URL: "/",
-		Width: 1300, Height: 860, MinWidth: 760, MinHeight: 570,
+		Width: winW, Height: winH, MinWidth: 760, MinHeight: 560,
+		StartState:       application.WindowStateNormal,
+		InitialPosition:  application.WindowCentered,
+		Screen:           primary,
 		BackgroundType:   application.BackgroundTypeSolid,
-		BackgroundColour: application.NewRGBA(11, 12, 16, 0),
+		BackgroundColour: application.NewRGBA(20, 23, 30, 0),
 		Windows:          application.WindowsWindow{Theme: windowTheme(prefs.Theme), WebView2CompositionHosting: true},
 	})
 	d.bindEvents()
 	return applicationApp.Run()
+}
+
+func initialWindowSize(work application.Rect) (int, int) {
+	const (
+		defaultW = 1240
+		defaultH = 780
+		minW     = 760
+		minH     = 560
+	)
+	w, h := defaultW, defaultH
+	if work.Width > 0 {
+		if work.Width*86/100 < w {
+			w = max(minW, work.Width*86/100)
+		}
+		if w > work.Width {
+			w = work.Width
+		}
+	}
+	if work.Height > 0 {
+		if work.Height*86/100 < h {
+			h = max(minH, work.Height*86/100)
+		}
+		if h > work.Height {
+			h = work.Height
+		}
+	}
+	return w, h
 }
 
 const (
@@ -132,6 +168,7 @@ type desktopWindow struct {
 	sequence       int64
 	bounds         [4]int32
 	videoRequested bool
+	centered       atomic.Bool
 }
 
 func windowTheme(theme string) application.Theme {
@@ -152,9 +189,13 @@ func (d *desktopWindow) bindEvents() {
 			d.beginClose()
 		}
 	})
-	for _, event := range []events.WindowEventType{events.Common.WindowShow, events.Common.WindowRuntimeReady} {
-		d.window.OnWindowEvent(event, func(*application.WindowEvent) {
+	for _, windowEvent := range []events.WindowEventType{events.Common.WindowShow, events.Common.WindowRuntimeReady} {
+		ev := windowEvent
+		d.window.OnWindowEvent(ev, func(*application.WindowEvent) {
 			application.InvokeAsync(func() {
+				if ev == events.Common.WindowShow && d.centered.CompareAndSwap(false, true) {
+					d.window.Center()
+				}
 				d.configureChrome()
 				d.ensureVideoHost()
 				d.emit("window:state", d.state())

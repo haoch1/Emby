@@ -1,5 +1,5 @@
 <script lang="ts">
-  import DarkGlassControls from './DarkGlassControls.svelte';
+  import InspectorControl from './InspectorControl.svelte';
   import { emby, errorMessage, isDemoMode, type RemoteSubtitleOption, type PlaybackSnapshot } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
 
@@ -65,12 +65,12 @@
 </script>
 
 <section><h3>载入位置</h3><div class="inspector-group">
-  <DarkGlassControls kind="select" label="载入字幕位置" value={secondary ? 'secondary' : 'primary'}
+  <InspectorControl kind="select" label="载入字幕位置" value={secondary ? 'secondary' : 'primary'}
     options={[['primary','主字幕'],['secondary','副字幕']]} onSelect={value => { if (!busy) secondary = value === 'secondary'; }} />
 </div></section>
 <section><h3>在线字幕</h3>
   <div class="inspector-group">
-    <DarkGlassControls kind="select" label="字幕搜索语言" value={language}
+    <InspectorControl kind="select" label="字幕搜索语言" value={language}
       options={[['chi','中文'],['eng','英语'],['jpn','日语'],['kor','韩语']]} onSelect={value => language = value} />
     <button class="choice" disabled={busy} onclick={search}>搜索字幕</button>
     {#each results as row (row.id)}

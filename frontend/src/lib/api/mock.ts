@@ -1,7 +1,7 @@
 import { CINEMA_SCENES, makeBackdropArt, makePosterArt, makeClearLogoArt, makeCastPortraitArt, makeEpisodeStill, type CinemaScene } from './mockArtwork';
 import nightFerry from './night-ferry.jpg';
 import { isLibraryHidden } from '../utils/libraries';
-import { defaultPreferences, type CacheStats, type DanmakuComment, type DanmakuPayload, type EmbyBackend,
+import { defaultPreferences, type AggregatedServerGroup, type CacheStats, type DanmakuComment, type DanmakuPayload, type EmbyBackend,
   type LibraryView, type LogEntry, type MediaDetail, type MediaItem, type MediaSourceInfo, type PlaybackSession,
   type PlaybackSnapshot, type Preferences, type ServerLine, type ServerProfile, type UpdateStatus,
   type WatchRecord, type WindowState } from './types';
@@ -36,7 +36,7 @@ interface SeedSpec {
 const SEEDS: SeedSpec[] = [
   {
     id: 'm-punisher',
-    serverId: 'uhdnow',
+    serverId: 'demo-2',
     libraryId: 'lib-global-movies',
     name: '惩罚者：最后一击',
     originalTitle: 'The Punisher: Final Strike',
@@ -66,7 +66,7 @@ const SEEDS: SeedSpec[] = [
   },
   {
     id: 'm-outsiders',
-    serverId: 'uhdnow',
+    serverId: 'demo-2',
     libraryId: 'lib-global-movies',
     name: '局外人',
     originalTitle: 'The Outsiders',
@@ -97,8 +97,38 @@ const SEEDS: SeedSpec[] = [
     ],
   },
   {
+    id: 'm-andor',
+    serverId: 'demo-2',
+    libraryId: 'lib-cloud-series',
+    name: '安多',
+    originalTitle: 'Andor',
+    type: 'Series',
+    year: 2025,
+    premiereDate: '2025-04-22',
+    tmdbRating: 8.6,
+    imdbRating: 8.4,
+    criticRating: 96,
+    officialRating: 'TV-14',
+    tagline: '反抗的火种总在黎明之前点燃',
+    overview: '在帝国高压统治逐渐成形的年代，卡西安·安多从一名只求自保的边缘拾荒者，一步步被卷入横跨星系的秘密反抗网络之中。',
+    genres: ['科幻', '剧情', '动作'],
+    studios: ['Lucasfilm'],
+    minutes: 48,
+    playedPct: 42,
+    favorite: true,
+    scene: CINEMA_SCENES.bladeCyber,
+    seasons: 2,
+    episodesPerSeason: 6,
+    cast: [
+      { name: '托尼·吉尔罗伊', role: '主创', type: 'Director' },
+      { name: '迭戈·卢纳', role: 'Cassian Andor' },
+      { name: '斯特兰·斯卡斯加德', role: 'Luthen Rael' },
+      { name: '吉娜薇·欧瑞丽', role: 'Mon Mothma' },
+    ],
+  },
+  {
     id: 'm-severance',
-    serverId: 'uhdnow',
+    serverId: 'demo-1',
     libraryId: 'lib-cn-series',
     name: '人生切割术',
     originalTitle: 'Severance',
@@ -130,7 +160,7 @@ const SEEDS: SeedSpec[] = [
   },
   {
     id: 'm-dune2',
-    serverId: 'uhdnow',
+    serverId: 'demo-1',
     libraryId: 'lib-4k-dv',
     name: '沙丘 2',
     originalTitle: 'Dune: Part Two',
@@ -160,7 +190,7 @@ const SEEDS: SeedSpec[] = [
   },
   {
     id: 'm-in-the-mood',
-    serverId: 'uhdnow',
+    serverId: 'demo-1',
     libraryId: 'lib-cn-movies',
     name: '花样年华',
     originalTitle: 'In the Mood for Love',
@@ -188,7 +218,7 @@ const SEEDS: SeedSpec[] = [
   },
   {
     id: 'm-frieren',
-    serverId: 'uhdnow',
+    serverId: 'demo-1',
     libraryId: 'lib-cn-series',
     name: '葬送的芙莉莲',
     originalTitle: "Frieren: Beyond Journey's End",
@@ -219,7 +249,7 @@ const SEEDS: SeedSpec[] = [
   },
   {
     id: 'm-bladerunner',
-    serverId: 'uhdnow',
+    serverId: 'demo-1',
     libraryId: 'lib-4k-dv',
     name: '银翼杀手 2049',
     originalTitle: 'Blade Runner 2049',
@@ -247,7 +277,7 @@ const SEEDS: SeedSpec[] = [
   },
   {
     id: 'm-planet-earth',
-    serverId: 'uhdnow',
+    serverId: 'demo-3',
     libraryId: 'lib-doc',
     name: '地球脉动 III',
     originalTitle: 'Planet Earth III',
@@ -263,7 +293,8 @@ const SEEDS: SeedSpec[] = [
     genres: ['纪录片', '自然'],
     studios: ['BBC Earth'],
     minutes: 58,
-    favorite: false,
+    playedPct: 28,
+    favorite: true,
     scene: CINEMA_SCENES.planetEmerald,
     seasons: 1,
     episodesPerSeason: 8,
@@ -274,8 +305,35 @@ const SEEDS: SeedSpec[] = [
     ],
   },
   {
+    id: 'm-spirited',
+    serverId: 'demo-3',
+    libraryId: 'lib-family-anime',
+    name: '千与千寻',
+    originalTitle: 'Spirited Away',
+    type: 'Movie',
+    year: 2001,
+    premiereDate: '2001-07-20',
+    tmdbRating: 8.9,
+    imdbRating: 8.6,
+    criticRating: 97,
+    officialRating: 'PG',
+    tagline: '不管前方的路有多苦，只要走下去，就一定会看到曙光',
+    overview: '少女千寻在跟随父母搬家途中误入神灵异世界，为了救回变成猪的父母，她在汤屋里工作并结识了白龙，在奇幻旅程中找回名字与勇气。',
+    genres: ['动画', '奇幻', '冒险'],
+    studios: ['Studio Ghibli'],
+    minutes: 125,
+    playedPct: 55,
+    favorite: true,
+    scene: CINEMA_SCENES.frierenTwilight,
+    cast: [
+      { name: '宫崎骏', role: '导演', type: 'Director' },
+      { name: '柊瑠美', role: '荻野千寻' },
+      { name: '入野自由', role: '白龙' },
+    ],
+  },
+  {
     id: 'm-shogun',
-    serverId: 'uhdnow',
+    serverId: 'demo-1',
     libraryId: 'lib-cn-series',
     name: '漫长的季节',
     originalTitle: 'The Long Season',
@@ -305,7 +363,7 @@ const SEEDS: SeedSpec[] = [
   },
   {
     id: 'm-chungking',
-    serverId: 'uhdnow',
+    serverId: 'demo-1',
     libraryId: 'lib-cn-movies',
     name: '重庆森林',
     originalTitle: 'Chungking Express',
@@ -334,24 +392,50 @@ const SEEDS: SeedSpec[] = [
   },
 ];
 SEEDS.unshift({
-  id: 'night-ferry', name: '夜航', originalTitle: 'Night Ferry', serverId: 'demo', libraryId: 'lib-cn-movies',
+  id: 'night-ferry', name: '夜航', originalTitle: 'Night Ferry', serverId: 'demo-1', libraryId: 'lib-cn-movies',
   year: 2025, premiereDate: '2025-09-12', minutes: 108, type: 'Movie', officialRating: 'PG',
   tmdbRating: 8.6, imdbRating: 8.3, genres: ['剧情', '悬疑'], studios: [], tagline: '渡轮靠岸之前',
   overview: '雨季的最后一班渡轮上，录音师林澄循着一段失而复得的磁带，重访母亲年轻时工作过的码头。窗外的灯火逐渐远去，她在零散的海事广播、陌生乘客的谈话与往日的录音之间，听见了一个被遗忘的名字。',
   scene: CINEMA_SCENES.moodCrimson, cast: [{ name: '梁念', role: '导演' }, { name: '林予', role: '林澄' }, { name: '陈岸', role: '轮机长' }],
 });
 const ticks = 10_000_000;
-const demoServer: ServerProfile = { id: 'demo', name: '映海影库', username: 'cinema', address: 'https://cinema.example', activeLineId: 'primary', activeLineName: '主线路', latencyMs: 24 };
+const demoServers: ServerProfile[] = [
+  { id: 'demo-1', name: '映海影库', username: 'cinema', address: 'https://cinema.example', serverType: 'emby', activeLineId: 'demo-1-primary', activeLineName: '主线路 · 香港 BGP', latencyMs: 24 },
+  { id: 'demo-2', name: '云端剧场', username: 'theater', address: 'https://cloud.example', serverType: 'emby', activeLineId: 'demo-2-primary', activeLineName: '主线路 · 东京 CN2', latencyMs: 42 },
+  { id: 'demo-3', name: '家庭影库', username: 'family', address: 'http://192.168.1.88:8096', serverType: 'jellyfin', activeLineId: 'demo-3-primary', activeLineName: '主线路 · 内网直连', latencyMs: 6 },
+];
 const showcase = new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('demo') === '1';
 const prefix = showcase ? 'emby.showcase.' : 'emby.preview.';
 function read<T>(key: string, fallback: T): T {
   try { const raw = localStorage.getItem(prefix + key); return raw ? JSON.parse(raw) as T : fallback; } catch { return fallback; }
 }
 function save(key: string, value: unknown) { localStorage.setItem(prefix + key, JSON.stringify(value)); }
-let servers = read<ServerProfile[]>('servers', showcase ? [demoServer] : []);
+let servers = read<ServerProfile[]>('servers', showcase ? demoServers : []);
+if (showcase && servers.length === 1 && servers[0]?.id === 'demo') {
+  servers = structuredClone(demoServers);
+}
 let activeId = read('active', servers[0]?.id ?? '');
+if (activeId && !servers.some(s => s.id === activeId)) {
+  activeId = servers[0]?.id ?? '';
+}
 let prefs = read<Preferences>('prefs', structuredClone(defaultPreferences));
-const lines = read<Record<string, ServerLine[]>>('lines', {});
+const defaultLines: Record<string, ServerLine[]> = showcase
+  ? {
+      'demo-1': [
+        { id: 'demo-1-primary', name: '主线路 · 香港 BGP', address: 'https://cinema.example', primary: true, active: true },
+        { id: 'demo-1-backup', name: '备用线路 · 新加坡', address: 'https://sg.cinema.example', primary: false, active: false },
+      ],
+      'demo-2': [
+        { id: 'demo-2-primary', name: '主线路 · 东京 CN2', address: 'https://cloud.example', primary: true, active: true },
+        { id: 'demo-2-backup', name: '备用线路 · 美西', address: 'https://us.cloud.example', primary: false, active: false },
+      ],
+      'demo-3': [
+        { id: 'demo-3-primary', name: '主线路 · 内网直连', address: 'http://192.168.1.88:8096', primary: true, active: true },
+        { id: 'demo-3-backup', name: '备用线路 · 远程穿透', address: 'https://nas.family.example', primary: false, active: false },
+      ],
+    }
+  : {};
+const lines = read<Record<string, ServerLine[]>>('lines', defaultLines);
 const userData = read<Record<string, Partial<MediaItem>>>('items', {});
 let logs: LogEntry[] = [{ time: new Date().toISOString(), level: 'INFO', scope: 'preview', message: '媒体库已就绪' }];
 let cache: CacheStats = { artworkBytes: 24_915_200, artworkFiles: 46, playbackBytes: 0, playbackFiles: 0 };
@@ -366,7 +450,10 @@ function serverLines(id: string) {
   return lines[id] ??= [{ id: 'primary', name: '主线路', address: server(id).address, primary: true, active: true }];
 }
 function persistServers() { save('servers', servers); save('lines', lines); save('active', activeId); }
-function session() { return { serverId: activeId, serverName: servers.find(s => s.id === activeId)?.name ?? '' }; }
+function session() {
+  const currentServer = servers.find(s => s.id === activeId);
+  return { serverId: activeId, serverName: currentServer?.name ?? '', username: currentServer?.username ?? '' };
+}
 const source: MediaSourceInfo = {
   id: 'ultra', name: '2160p · Dolby Vision', container: 'mkv', width: 3840, height: 2160, sizeBytes: 17_276_485_632,
   bitrate: 42_600_000, videoCodec: 'HEVC', fps: 23.976, hdrLabel: 'Dolby Vision', resolutionLabel: '4K',
@@ -385,13 +472,13 @@ for (const seed of SEEDS) {
   const photo = seed.id === 'night-ferry';
   const backdrop = photo ? nightFerry : makeBackdropArt(seed.name, seed.tagline, seed.scene);
   const item: MediaItem = {
-    id: seed.id, serverId: '', name: seed.name, type: seed.type, originalTitle: seed.originalTitle, year: seed.year,
+    id: seed.id, serverId: seed.serverId, name: seed.name, type: seed.type, originalTitle: seed.originalTitle, year: seed.year,
     premiereDate: seed.premiereDate, overview: seed.overview, runtimeTicks: seed.minutes * 60 * ticks,
     positionTicks: seed.minutes * 60 * ticks * (seed.playedPct ?? 0) / 100, played: !!seed.watched, isFavorite: !!seed.favorite,
     genres: seed.genres, tmdbRating: seed.tmdbRating, imdbRating: seed.imdbRating, taglines: [seed.tagline],
     primaryImageUrl: photo ? nightFerry : makePosterArt(seed.name, seed.originalTitle ?? '', seed.scene),
     backdropImageUrl: backdrop, thumbImageUrl: backdrop, logoImageUrl: makeClearLogoArt(seed.name, seed.originalTitle),
-    unplayedCount: seed.watched ? 0 : seed.episodesPerSeason ?? 1, resolutionLabel: '4K', hdrLabel: 'DV',
+    unplayedCount: seed.type === 'Series' && !seed.watched ? (seed.episodesPerSeason ?? 6) : 0, resolutionLabel: '4K', hdrLabel: 'DV',
     fileSizeBytes: source.sizeBytes, container: 'mkv', videoCodec: 'HEVC', audioCodec: 'TrueHD', frameRate: 23.976,
   };
   catalog.push(item);
@@ -404,11 +491,11 @@ for (const seed of SEEDS) {
   details.set(seed.id, detail);
   if (seed.type === 'Series') {
     for (let n = 1; n <= (seed.seasons ?? 1); n++) {
-      const season = { ...item, id: seed.id + '-s' + n, name: '第 ' + n + ' 季', seriesId: seed.id, type: 'Season', seasonNumber: n };
+      const season = { ...item, id: seed.id + '-s' + n, name: '第 ' + n + ' 季', seriesId: seed.id, type: 'Season', seasonNumber: n, isFavorite: false };
       detail.seasons.push(season);
       for (let e = 1; e <= (seed.episodesPerSeason ?? 6); e++) {
         const episode = { ...season, id: season.id + '-e' + e, name: '第 ' + e + ' 集', seriesName: item.name,
-          type: 'Episode', episodeNumber: e, seasonId: season.id, played: e === 1, positionTicks: e === 2 ? 630 * ticks : 0,
+          type: 'Episode', episodeNumber: e, seasonId: season.id, isFavorite: false, unplayedCount: 0, played: e === 1, positionTicks: e === 2 ? 630 * ticks : 0,
           thumbImageUrl: makeEpisodeStill('E' + e, item.name, seed.scene, e) };
         details.set(episode.id, { ...detail, item: episode, seasons: [] });
       }
@@ -420,16 +507,23 @@ function episodeContext(item?: MediaItem) {
 }
 
 function demoWatchRecords(): WatchRecord[] {
-  if (!showcase || !servers.some(s => s.id === demoServer.id)) return [];
+  if (!showcase || servers.length === 0) return [];
   const now = Date.now();
-  return ['m-severance-s2-e2', 'm-frieren-s1-e2'].flatMap((itemId, index) => {
+  const seeds: Array<[string, string]> = [
+    ['demo-1', 'm-severance-s2-e2'],
+    ['demo-1', 'm-frieren-s1-e2'],
+    ['demo-2', 'm-punisher'],
+    ['demo-3', 'm-spirited'],
+  ];
+  return seeds.flatMap(([serverId, itemId], index) => {
+    if (!servers.some(s => s.id === serverId)) return [];
     const entry = details.get(itemId);
     if (!entry) return [];
     const { item, mediaSources } = entry;
     const positionTicks = item.positionTicks ?? 0;
     const durationTicks = item.runtimeTicks ?? 0;
     return [{
-      id: demoServer.id + ':' + itemId, serverId: demoServer.id, itemId, title: item.name, ...episodeContext(item),
+      id: serverId + ':' + itemId, serverId, itemId, title: item.name, ...episodeContext(item),
       mediaSourceId: mediaSources[0]?.id, posterUrl: item.thumbImageUrl, played: item.played,
       positionTicks, durationTicks, positionSeconds: positionTicks / ticks, durationSeconds: durationTicks / ticks,
       lastWatchedAt: new Date(now - index * 86_400_000).toISOString(),
@@ -448,14 +542,48 @@ function mutate(id: string, data: Partial<MediaItem>) {
   userData[key] = { ...userData[key], ...data };
   save('items', userData);
 }
-const shelves = [
-  ['lib-cn-movies', '华语电影', 'Chinese Cinema'], ['lib-cn-series', '剧集', 'TV Series'],
-  ['lib-global-movies', '欧美电影', 'World Cinema'], ['lib-4k-dv', '杜比视界', 'Dolby Vision'], ['lib-doc', '纪录片', 'Documentaries'],
-];
-function libraryItems(id: string) { return catalog.filter(item => !id || members.get(id)?.includes(item.id)).map(item => view(item)); }
+const serverShelves: Record<string, Array<[string, string, string]>> = {
+  'demo-1': [
+    ['lib-cn-movies', '华语电影', 'Chinese Cinema'],
+    ['lib-cn-series', '剧集', 'TV Series'],
+    ['lib-4k-dv', '杜比视界', 'Dolby Vision'],
+  ],
+  'demo-2': [
+    ['lib-global-movies', '欧美电影', 'World Cinema'],
+    ['lib-cloud-series', '海外热剧', 'Global Series'],
+  ],
+  'demo-3': [
+    ['lib-doc', '纪录片', 'Documentaries'],
+    ['lib-family-anime', '动画精选', 'Anime Collection'],
+  ],
+};
+const allShelves: Array<[string, string, string]> = Object.values(serverShelves).flat();
+function shelvesForServer(sid: string) { return serverShelves[sid] ?? allShelves; }
+function serverCatalog(sid = activeId): MediaItem[] {
+  return serverShelves[sid] ? catalog.filter(item => item.serverId === sid) : catalog;
+}
+function serverDetails(sid = activeId): MediaItem[] {
+  const scoped = !!serverShelves[sid];
+  return [...details.values()].map(d => d.item).filter(item => !scoped || item.serverId === sid);
+}
+function serverResumeItems(sid = activeId): MediaItem[] {
+  return serverDetails(sid)
+    .map(item => view(item, sid))
+    .filter(item => item.type !== 'Series' && !item.played && (item.positionTicks ?? 0) > 0);
+}
+function serverFavoriteItems(sid = activeId, type = ''): MediaItem[] {
+  return serverDetails(sid)
+    .map(item => view(item, sid))
+    .filter(item => item.isFavorite && (!type || item.type === type));
+}
+function libraryItems(id: string, sid = activeId) {
+  return serverCatalog(sid).filter(item => !id || members.get(id)?.includes(item.id)).map(item => view(item, sid));
+}
 function libraries(sid = activeId): LibraryView[] {
-  return shelves.map(([id, name, originalTitle]) => ({ id, name, originalTitle, serverId: sid,
-    itemCount: members.get(id)?.length ?? 0, backdropImageUrl: libraryItems(id)[0]?.backdropImageUrl }));
+  return shelvesForServer(sid).map(([id, name, originalTitle]) => ({
+    id, name, originalTitle, serverId: sid,
+    itemCount: members.get(id)?.length ?? 0, backdropImageUrl: libraryItems(id, sid)[0]?.backdropImageUrl,
+  }));
 }
 function similar(id: string, limit: number) { return catalog.filter(i => i.id !== id && i.id !== details.get(id)?.item.seriesId).slice(0, limit).map(i => view(i)); }
 function detail(id: string): MediaDetail {
@@ -513,12 +641,6 @@ export const mockAdapter: EmbyBackend = {
     persistServers();
   },
   switchServer: async id => { server(id); activeId = id; persistServers(); return session(); },
-  parseServerText: async raw => {
-    const address = raw.match(/https?:\/\/[^\s"'<>，]+/i)?.[0];
-    if (!address) throw Error('分享文本中没有服务器地址');
-    return { address, username: raw.match(/(?:用户名|账号|username)[：:\s]+(\S+)/i)?.[1],
-      password: raw.match(/(?:密码|password)[：:\s]+(\S+)/i)?.[1] };
-  },
   listServerLines: async id => structuredClone(serverLines(id)),
   saveServerLine: async (id, line) => {
     const address = new URL(line.address);
@@ -542,13 +664,16 @@ export const mockAdapter: EmbyBackend = {
     persistServers();
     return server(id);
   },
-  testServerLines: async id => serverLines(id).map((l, i) => ({ id: l.id, latencyMs: 22 + i * 13 })),
+  testServerLines: async id => {
+    const base = server(id).latencyMs ?? 22;
+    return serverLines(id).map((l, i) => ({ id: l.id, latencyMs: base + i * 19 }));
+  },
   getHomeData: async () => {
     const visible = libraries(activeId).filter(l => !isLibraryHidden(prefs.hiddenLibraryIds, activeId, l.id));
     return {
-      server: server(), libraries: visible, heroItems: catalog.slice(0, 6).map(i => view(i)),
-      continueWatching: [...details.values()].map(d => view(d.item)).filter(i => i.type !== 'Series' && !i.played && (i.positionTicks ?? 0) > 0).slice(0, 10),
-      latestShelves: visible.slice(0, 2).map(l => ({ libraryId: l.id, title: l.name, items: libraryItems(l.id) })),
+      server: server(), libraries: visible, heroItems: serverCatalog(activeId).slice(0, 6).map(i => view(i)),
+      continueWatching: serverResumeItems(activeId).slice(0, 10),
+      latestShelves: visible.slice(0, 2).map(l => ({ libraryId: l.id, title: l.name, items: libraryItems(l.id, activeId) })),
     };
   },
   getLibraries: async (serverId?: string) => libraries(serverId || activeId),
@@ -558,8 +683,10 @@ export const mockAdapter: EmbyBackend = {
       && (!q.favorite || i.isFavorite) && (q.played == null || q.played === !!i.played)
       && (!q.mediaType || i.type === q.mediaType) && (!q.query || i.name.toLowerCase().includes(q.query.toLowerCase())));
     if (q.sortBy === 'name' || q.sortBy === 'SortName') items.sort((a,b) => a.name.localeCompare(b.name));
-    if (q.sortBy === 'CommunityRating') items.sort((a, b) => (a.tmdbRating ?? 0) - (b.tmdbRating ?? 0));
-    if (q.sortBy === 'year' || q.sortBy === 'PremiereDate') items.sort((a,b) => (a.year ?? 0) - (b.year ?? 0));
+    else if (q.sortBy === 'rating' || q.sortBy === 'CommunityRating') items.sort((a, b) => (a.tmdbRating ?? 0) - (b.tmdbRating ?? 0));
+    else if (q.sortBy === 'premiere' || q.sortBy === 'year' || q.sortBy === 'PremiereDate') {
+      items.sort((a,b) => (a.premiereDate || String(a.year ?? 0)).localeCompare(b.premiereDate || String(b.year ?? 0)));
+    }
     if (q.sortOrder === 'desc') items.reverse();
     return { items: items.slice(q.start ?? 0, (q.start ?? 0) + (q.limit ?? 100)), total: items.length };
   },
@@ -574,7 +701,7 @@ export const mockAdapter: EmbyBackend = {
   getSimilarItems: async (id, limit) => similar(id, limit),
   getPersonItems: async (id, limit) => catalog.filter(i => details.get(i.id)?.people.some(p => p.id === id)).slice(0, limit).map(i => view(i)),
   searchMedia: async (q, scope, limit) => servers.filter(s => scope === 'all' ? !s.private || s.id === activeId : s.id === (scope || activeId)).map(s => ({
-    serverId: s.id, serverName: s.name, items: catalog.filter(i => [i.name, i.originalTitle].join(' ').toLowerCase().includes(q.trim().toLowerCase())).slice(0, limit).map(i => view(i, s.id)),
+    serverId: s.id, serverName: s.name, items: serverCatalog(s.id).filter(i => [i.name, i.originalTitle].join(' ').toLowerCase().includes(q.trim().toLowerCase())).slice(0, limit).map(i => view(i, s.id)),
   })),
   searchPeople: async (q, scope, limit) => {
     const people = new Map([...details.values()].flatMap(d => d.people.map(p => [p.id, p] as const)));
@@ -584,10 +711,42 @@ export const mockAdapter: EmbyBackend = {
       items: matches.slice(0, limit).map(p => ({ ...p, type: 'Person', serverId: s.id })),
     }));
   },
+  getAggregatedView: async (section, includePrivate = false): Promise<AggregatedServerGroup[]> => {
+    const visibleServers = servers.filter(s => includePrivate || !s.private || s.id === activeId);
+    return visibleServers.map(s => {
+      const sid = s.id;
+      const serverType = s.serverType ?? 'emby';
+      if (section === 'libraries') {
+        return {
+          serverId: sid,
+          serverName: s.name,
+          serverType,
+          items: [],
+          libraries: libraries(sid).filter(l => !isLibraryHidden(prefs.hiddenLibraryIds, sid, l.id)),
+        };
+      }
+      if (section === 'favorites') {
+        return {
+          serverId: sid,
+          serverName: s.name,
+          serverType,
+          items: serverFavoriteItems(sid).slice(0, 48),
+          libraries: [],
+        };
+      }
+      return {
+        serverId: sid,
+        serverName: s.name,
+        serverType,
+        items: serverResumeItems(sid).slice(0, 16),
+        libraries: [],
+      };
+    });
+  },
   toggleFavorite: async (id, isFavorite) => { mutate(id, { isFavorite }); return isFavorite; },
   markPlayed: async (id, played) => { mutate(id, { played, positionTicks: 0 }); return played; },
-  resetProgress: async id => { mutate(id, { positionTicks: 0, played: false }); },
-  getFavorites: async (type, limit) => [...details.values()].map(d => view(d.item)).filter(i => i.isFavorite && (!type || i.type === type)).slice(0, limit),
+  resetProgress: async id => { mutate(id, { positionTicks: 0 }); },
+  getFavorites: async (type, limit) => serverFavoriteItems(activeId, type).slice(0, limit),
   openPlayback: async req => {
     const { item, mediaSources } = detail(req.itemId);
     const src = mediaSources.find(s => s.id === req.mediaSourceId) ?? mediaSources[0];

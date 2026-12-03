@@ -5,13 +5,15 @@
 
   let {
     item,
-    width = 268,
+    width = 264,
     fluid = false,
+    eager = false,
     onOpen,
   }: {
     item: MediaItem;
     width?: number;
     fluid?: boolean;
+    eager?: boolean;
     onOpen: (item: MediaItem) => void;
   } = $props();
 
@@ -38,19 +40,17 @@
 >
   <div class="land-thumb">
     {#if thumb}
-      <img src={thumb} alt="" loading="lazy" decoding="async" />
+      <img src={thumb} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" />
     {:else}
       <div class="land-placeholder" aria-hidden="true"></div>
     {/if}
 
-    <div class="land-top-left">
-      {#if epCode}
-        <span class="smoked-badge mono">{epCode}</span>
-      {/if}
-    </div>
+    {#if pct > 0}
+      <div class="land-scrim" aria-hidden="true"></div>
+    {/if}
 
     {#if remain}
-      <span class="land-top-right smoked-pill tnum">剩余 {remain}</span>
+      <span class="land-top-right smoked-badge smoked-pill tnum">剩余 {remain}</span>
     {/if}
 
     {#if pct > 0}
@@ -74,10 +74,12 @@
 </button>
 
 <style>
-  .land-card:focus-visible { outline: 1.5px solid var(--focus-border); outline-offset: 2px; border-radius: var(--radius-land); }
-  @media (prefers-reduced-motion: reduce) {
-    .land-card, .land-card img, .land-thumb { transition: none; }
+  .land-card:focus-visible {
+    outline: 1.5px solid var(--focus-border);
+    outline-offset: 2px;
+    border-radius: var(--r-md);
   }
+
   .land-card {
     min-width: 0;
     max-width: 100%;
@@ -97,15 +99,14 @@
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 9;
-    border-radius: var(--radius-land);
+    border-radius: var(--r-md);
     overflow: hidden;
-    background: #18191F;
-    border: 0;
+    background: #171920;
     box-shadow: var(--media-shadow);
     transform: translateZ(0);
     transition:
-      transform 220ms var(--ease-spring),
-      box-shadow 220ms var(--ease-out);
+      transform var(--dur-med) var(--ease-spring),
+      box-shadow var(--dur-med) var(--ease-out);
   }
 
   .land-card:hover .land-thumb {
@@ -113,38 +114,36 @@
     box-shadow: var(--media-shadow-hover);
   }
 
-  .land-card:active .land-thumb { transform: scale(0.975); }
+  .land-card:active .land-thumb {
+    transform: scale(0.975);
+  }
 
   .land-thumb img {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    transition: transform 420ms var(--ease-out);
+    transition: transform 380ms var(--ease-out);
   }
 
   .land-card:hover .land-thumb img {
-    transform: scale(1.035);
+    transform: scale(1.03);
   }
 
   .land-placeholder {
     width: 100%;
     height: 100%;
-    background: linear-gradient(135deg, #252834 0%, #15171F 100%);
+    background: linear-gradient(135deg, #232631 0%, #14161D 100%);
   }
 
-  .land-top-left {
+  .land-scrim {
     position: absolute;
-    top: 8px;
-    left: 8px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    z-index: 2;
-  }
-
-  .mono {
-    font-family: var(--font-mono);
-    letter-spacing: 0.01em;
+    inset: 0;
+    background: linear-gradient(
+      to top,
+      rgba(8, 10, 14, 0.52) 0%,
+      transparent 40%
+    );
+    pointer-events: none;
   }
 
   .land-top-right {
@@ -152,6 +151,7 @@
     top: 8px;
     right: 8px;
     z-index: 2;
+    pointer-events: none;
   }
 
   .land-progress {
@@ -159,17 +159,17 @@
     left: 10px;
     right: 10px;
     bottom: 8px;
-    height: 3.5px;
-    border-radius: var(--radius-pill);
-    background: rgba(255, 255, 255, 0.28);
+    height: 3px;
+    border-radius: var(--r-pill);
+    background: rgba(255, 255, 255, 0.24);
     overflow: hidden;
     z-index: 2;
   }
 
   .land-progress-fill {
     height: 100%;
-    border-radius: var(--radius-pill);
-    background: var(--overlay-progress-fill);
+    border-radius: var(--r-pill);
+    background: #FFFFFF;
   }
 
   .land-meta {

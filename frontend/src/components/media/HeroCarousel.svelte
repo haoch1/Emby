@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { themeStore } from '../../lib/stores/theme.svelte';
   import type { MediaItem } from '../../lib/api/types';
+  import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { progressPercent, resolutionTag } from '../../lib/utils/format';
   import Icon from '../ui/Icon.svelte';
   import RatingBadges from '../ui/RatingBadges.svelte';
@@ -33,35 +33,68 @@
 
   function goTo(next: number) {
     if (items.length <= 1) return;
-    const target = ((next % items.length) + items.length) % items.length;
-    index = target;
+    index = ((next % items.length) + items.length) % items.length;
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (items.length <= 1) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      goTo(safeIndex - 1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      goTo(safeIndex + 1);
+    }
   }
 
   $effect(() => {
-    if (items.length <= 1 || hovering || focused || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (
+      items.length <= 1 ||
+      hovering ||
+      focused ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
     const timer = setInterval(() => {
       index = (index + 1) % items.length;
     }, 6500);
     return () => clearInterval(timer);
   });
+
+  $effect(() => {
+    if (items.length <= 1) return;
+    const next = items[(safeIndex + 1) % items.length];
+    const nextUrl = next?.backdropImageUrl || next?.primaryImageUrl;
+    if (!nextUrl) return;
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = nextUrl;
+  });
 </script>
 
 {#if current}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <section
     class="hero-carousel"
+    aria-roledescription="carousel"
     aria-label="精选推荐"
-    onfocusin={() => focused = true}
-    onfocusout={e => focused = e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)}
+    onkeydown={handleKeydown}
+    onfocusin={() => (focused = true)}
+    onfocusout={(e) =>
+      (focused = e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))}
     onmouseenter={() => (hovering = true)}
     onmouseleave={() => (hovering = false)}
   >
     {#key current.id}
-      <div class="hero-slide" in:fade={{ duration: ready ? 360 : 0 }} out:fade={{ duration: 360 }}>
+      <div class="hero-slide" in:fade={{ duration: ready ? 340 : 0 }} out:fade={{ duration: 340 }}>
         {#if current.backdropImageUrl || current.primaryImageUrl}
           <img
             class="hero-bg"
             src={current.backdropImageUrl || current.primaryImageUrl}
             alt=""
+            loading="eager"
+            fetchpriority="high"
             decoding="async"
           />
         {/if}
@@ -81,11 +114,13 @@
             {/if}
           </div>
 
-          <h1 class="hero-title">{current.name}</h1>
+          <h2 class="hero-title">{current.name}</h2>
 
-          {#if themeStore.prefs.showRatingBadges}<div class="hero-ratings">
-            <RatingBadges item={current} onDark={true} />
-          </div>{/if}
+          {#if preferencesStore.prefs.showRatingBadges}
+            <div class="hero-ratings">
+              <RatingBadges item={current} onDark={true} />
+            </div>
+          {/if}
 
           <div class="hero-actions">
             <button type="button" class="hero-cta-primary" onclick={() => onPlay(current)}>
@@ -122,11 +157,10 @@
   .hero-carousel {
     position: relative;
     width: 100%;
-    height: clamp(336px, 43vh, 428px);
-    border-radius: var(--radius-hero);
+    height: clamp(290px, 42vh, 424px);
+    border-radius: 16px;
     overflow: hidden;
-    background: #121318;
-    border: 0;
+    background: #111318;
     box-shadow: var(--hero-shadow);
     transform: translateZ(0);
   }
@@ -145,47 +179,55 @@
   }
 
   @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-    .hero-carousel:hover .hero-bg { transform: scale(1.02); }
+    .hero-carousel:hover .hero-bg {
+      transform: scale(1.02);
+    }
   }
-  .hero-carousel button:focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.56); outline-offset: 2px; }
+
+  .hero-carousel button:focus-visible {
+    outline: 1.5px solid rgba(255, 255, 255, 0.56);
+    outline-offset: 2px;
+  }
+
   .hero-scrim-left {
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, rgba(0, 0, 0, 0.84) 0%, rgba(0, 0, 0, 0.42) 48%, transparent 100%);
+    background: linear-gradient(90deg, rgba(8, 9, 12, 0.86) 0%, rgba(8, 9, 12, 0.42) 50%, transparent 100%);
     pointer-events: none;
   }
 
   .hero-scrim-bottom {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.28) 54%, rgba(0, 0, 0, 0.88) 100%);
+    background: linear-gradient(180deg, transparent 0%, rgba(8, 9, 12, 0.28) 54%, rgba(8, 9, 12, 0.90) 100%);
     pointer-events: none;
   }
 
   .hero-content {
     position: absolute;
     left: 28px;
-    right: 150px;
+    right: 140px;
     bottom: 26px;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 9px;
+    gap: 8px;
   }
 
   .hero-meta {
     display: inline-flex;
     align-items: center;
-    gap: 9px;
+    flex-wrap: wrap;
+    gap: 8px;
     font-size: 12.5px;
     color: rgba(255, 255, 255, 0.86);
   }
 
   .hero-quality {
     padding: 2px 7px;
-    border-radius: 5px;
+    border-radius: var(--r-sm);
     background: rgba(255, 255, 255, 0.16);
-    border: 0.5px solid rgba(255, 255, 255, 0.18);
+    border: 0.5px solid rgba(255, 255, 255, 0.2);
     font-size: 10.5px;
     font-weight: 700;
     color: #FFFFFF;
@@ -202,27 +244,28 @@
   }
 
   .hero-title {
-    font-size: 31px;
+    font-family: var(--font-display);
+    font-size: clamp(24px, 2.7vw, 32px);
     font-weight: 800;
-    line-height: 1.12;
+    line-height: 1.14;
     letter-spacing: -0.026em;
     color: #FFFFFF;
     text-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
     display: -webkit-box;
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
 
   .hero-ratings {
-    margin-top: -1px;
+    margin-top: 1px;
   }
 
   .hero-actions {
     display: inline-flex;
     align-items: center;
-    gap: 11px;
+    gap: 10px;
     margin-top: 6px;
   }
 
@@ -232,54 +275,38 @@
     align-items: center;
     justify-content: center;
     gap: 7px;
-    height: 39px;
-    padding: 0 21px;
-    border-radius: var(--radius-pill);
+    height: 38px;
+    padding: 0 20px;
+    border-radius: var(--r-pill);
     font-size: 13.5px;
     font-weight: 700;
     transition:
       transform var(--dur-fast) var(--ease-spring),
-      background-color var(--dur-fast) var(--ease-out),
-      box-shadow var(--dur-fast) var(--ease-out);
+      background-color var(--dur-fast) var(--ease-out);
   }
 
   .hero-cta-primary {
-    background: var(--hero-primary-bg);
-    color: var(--hero-primary-fg);
-    border: 1px solid var(--hero-primary-border);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: #FFFFFF;
+    color: #111318;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
   }
 
   .hero-cta-primary:hover {
-    background: var(--hero-primary-bg-hover);
-    transform: scale(1.025);
+    background: rgba(255, 255, 255, 0.92);
+    transform: scale(1.02);
   }
 
   .hero-cta-secondary {
-    backdrop-filter: blur(20px);
-    background: rgba(255, 255, 255, 0.89);
-    color: #16161A;
-    border: 1px solid rgba(255, 255, 255, 0.5);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
-  }
-
-  .hero-cta-secondary:hover {
-    background: #FFFFFF;
-    transform: scale(1.025);
-  }
-
-  :global(html[data-theme="dark"]) .hero-cta-secondary {
     background: rgba(255, 255, 255, 0.16);
     color: #FFFFFF;
-    border-color: rgba(255, 255, 255, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.24);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
   }
 
-  :global(html[data-theme="dark"]) .hero-cta-secondary:hover {
+  .hero-cta-secondary:hover {
     background: rgba(255, 255, 255, 0.26);
+    transform: scale(1.02);
   }
 
   .hero-cta-primary:active,
@@ -293,18 +320,18 @@
     bottom: 24px;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     z-index: 3;
   }
 
   .hero-dot {
     width: 7px;
     height: 7px;
-    border-radius: 50%;
+    border-radius: var(--r-pill);
     background: rgba(255, 255, 255, 0.36);
     transition:
-      background-color var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast) var(--ease-spring);
+      width var(--dur-fast) var(--ease-spring),
+      background-color var(--dur-fast) var(--ease-out);
   }
 
   .hero-dot:hover {
@@ -312,7 +339,34 @@
   }
 
   .hero-dot.active {
+    width: 18px;
     background: #FFFFFF;
-    transform: scale(1.18);
+  }
+
+  @media (max-width: 639px) {
+    .hero-carousel {
+      height: 280px;
+      border-radius: var(--r-lg);
+    }
+
+    .hero-content {
+      left: 18px;
+      right: 18px;
+      bottom: 18px;
+      gap: 6px;
+    }
+
+    .hero-dots {
+      top: 14px;
+      right: 14px;
+      bottom: auto;
+    }
+
+    .hero-cta-primary,
+    .hero-cta-secondary {
+      height: 34px;
+      padding: 0 15px;
+      font-size: 12.5px;
+    }
   }
 </style>

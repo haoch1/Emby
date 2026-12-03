@@ -1,17 +1,29 @@
 <script lang="ts" generics="T extends string">
   import SelectMenu from '../../components/ui/SelectMenu.svelte';
-  import PreferenceRow from './PreferenceRow.svelte';
+  import SettingsRow from './SettingsRow.svelte';
+
   let {
     label,
+    detail = '',
     value,
     choices,
     onchange,
-  }: { label: string; value: T; choices: ReadonlyArray<readonly [T, string]>; onchange: (value: T) => void } =
-    $props();
-  let options = $derived(choices.map(([value, label]) => ({ value, label })));
+  }: {
+    label: string;
+    detail?: string;
+    value: T;
+    choices: ReadonlyArray<readonly [T, string]>;
+    onchange: (value: T) => void;
+  } = $props();
+
+  let options = $derived(choices.map(([val, lbl]) => ({ value: val, label: lbl })));
+
   function choose(id: string) {
-    const match = choices.find(([value]) => value === id);
+    const match = choices.find(([val]) => val === id);
     if (match) onchange(match[0]);
   }
 </script>
-<PreferenceRow {label}><SelectMenu ariaLabel={label} {value} {options} onchange={choose} size="s" width="146px"/></PreferenceRow>
+
+<SettingsRow {label} {detail}>
+  <SelectMenu ariaLabel={label} {value} {options} onchange={choose} size="s" width="146px" />
+</SettingsRow>

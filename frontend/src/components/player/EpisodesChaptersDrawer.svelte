@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '../ui/Icon.svelte';
   import type { ChapterInfo, MediaItem } from '../../lib/api/types';
-  import { formatPlayerClock } from '../../lib/utils/playbackFormats';
+  import { formatPlayerClock } from '../../lib/utils/format';
 
 
   let {

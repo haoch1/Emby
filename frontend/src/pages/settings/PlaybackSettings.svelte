@@ -1,18 +1,27 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { themeStore } from '../../lib/stores/theme.svelte';
+  import { errorMessage, type ColorPipeline, type Preferences } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
-  import { errorMessage, type ColorPipeline } from '../../lib/api';
-  import PreferenceRow from './PreferenceRow.svelte';
+  import { preferencesStore } from '../../lib/stores/preferences.svelte';
+  import { uiStore } from '../../lib/stores/ui.svelte';
+  import Button from '../../components/ui/Button.svelte';
   import ChoiceRow from './ChoiceRow.svelte';
+  import SettingsRow from './SettingsRow.svelte';
+  import SettingsSection from './SettingsSection.svelte';
   import ToggleRow from './ToggleRow.svelte';
-  import { save } from './preferences';
 
-  let p = $derived(themeStore.prefs);
+  let p = $derived(preferencesStore.prefs);
   let pipeline = $derived(p.colorPipeline);
   let caps = $derived(playerStore.capabilities);
   let loading = $state(true);
   let error = $state('');
+
+  function save<K extends keyof Preferences>(key: K, value: Preferences[K]) {
+    return preferencesStore
+      .set(key, value)
+      .catch((err) => uiStore.showToast(errorMessage(err), 'error'));
+  }
+
   async function load() {
     loading = true;
     error = '';
@@ -24,43 +33,140 @@
       loading = false;
     }
   }
+
   onMount(() => {
     void load();
   });
+
   function setColor<K extends keyof ColorPipeline>(key: K, value: ColorPipeline[K]) {
-    void save('colorPipeline', { ...themeStore.prefs.colorPipeline, [key]: value });
+    void save('colorPipeline', { ...preferencesStore.prefs.colorPipeline, [key]: value });
   }
-  const speedChoices = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3].map((v) => [String(v), v + '×'] as const);
-  const stepChoices = [5, 10, 15, 30, 60].map((v) => [String(v), v + ' 秒'] as const);
+
+  const speedChoices = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3].map(
+    (v) => [String(v), `${v}×`] as const,
+  );
+  const stepChoices = [5, 10, 15, 30, 60].map((v) => [String(v), `${v} 秒`] as const);
 </script>
-<section class="pref-group"><h3>原生播放内核</h3><div class="pref-card">
-  <PreferenceRow label="libmpv" detail={caps?.libmpvPath || ''}><span class="status">{loading ? '检测中…' : caps?.libmpvAvailable ? caps.libmpvVersion || '可用' : '未就绪'}</span></PreferenceRow>
-  <PreferenceRow label="DirectComposition 合成"><span class="status">{loading ? '检测中…' : caps?.compositionReady ? '已就绪' : '未就绪'}</span></PreferenceRow>
-  <PreferenceRow label="FFmpeg 语音活动检测（VAD）"><span class="status">{loading ? '检测中…' : caps?.ffmpegAvailable ? '可用' : '不可用'}</span></PreferenceRow>
-  {#if error || caps?.error}<p class="pref-note" role="alert">{error || caps?.error} <button class="pref-button" onclick={load}>重新检测</button></p>{/if}
-</div></section>
-<section class="pref-group"><h3>解码与色彩</h3><div class="pref-card">
-  <ToggleRow label="硬件解码" detail="硬件解码失败时自动切换到软件解码。" checked={p.hardwareDecode} onchange={v => save('hardwareDecode',v)}/>
-  <ChoiceRow label="动态范围" value={pipeline.dynamicRange} choices={[['auto','自动'],['hdr','HDR'],['sdr','SDR']]} onchange={v => setColor('dynamicRange',v)}/>
-  <ChoiceRow label="色调映射" value={pipeline.toneMapping} choices={[['auto','自动'],['bt.2446a','BT.2446a'],['spline','Spline'],['hable','Hable']]} onchange={v => setColor('toneMapping',v)}/>
-  <ChoiceRow label="动态范围增强" value={pipeline.rangeBoost} choices={[['off','关闭'],['low','低'],['medium','中'],['high','高']]} onchange={v => setColor('rangeBoost',v)}/>
-  <ChoiceRow label="色彩模式" value={pipeline.colorMode} choices={[['standard','标准'],['vivid','鲜艳'],['cinema','影院']]} onchange={v => setColor('colorMode',v)}/>
-  <ToggleRow label="去交错" checked={pipeline.deinterlace} onchange={v => setColor('deinterlace',v)}/>
-</div></section>
-<section class="pref-group"><h3>播放行为</h3><div class="pref-card">
-  <ChoiceRow label="默认倍速" value={String(p.defaultSpeed)} choices={speedChoices} onchange={v => save('defaultSpeed',Number(v))}/>
-  <ChoiceRow label="快进和快退步长" value={String(p.seekStepSeconds)} choices={stepChoices} onchange={v => save('seekStepSeconds',Number(v))}/>
-  <ToggleRow label="自动连播下一集" checked={p.autoPlayNext} onchange={v => save('autoPlayNext',v)}/>
-  <ToggleRow label="自动跳过片头片尾" checked={p.skipIntroOutro} onchange={v => save('skipIntroOutro',v)}/>
-</div></section>
+
+<SettingsSection title="原生播放内核">
+  <SettingsRow label="libmpv" detail={caps?.libmpvPath || ''}>
+    <span class="cap-status tnum">
+      {loading ? '检测中…' : caps?.libmpvAvailable ? caps.libmpvVersion || '可用' : '未就绪'}
+    </span>
+  </SettingsRow>
+  <SettingsRow label="DirectComposition 合成">
+    <span class="cap-status">{loading ? '检测中…' : caps?.compositionReady ? '已就绪' : '未就绪'}</span>
+  </SettingsRow>
+  <SettingsRow label="FFmpeg 语音活动检测（VAD）">
+    <span class="cap-status">{loading ? '检测中…' : caps?.ffmpegAvailable ? '可用' : '不可用'}</span>
+  </SettingsRow>
+  {#if error || caps?.error}
+    <p class="cap-error" role="alert">
+      <span>{error || caps?.error}</span>
+      <Button variant="subtle" size="sm" pill onclick={() => void load()}>重新检测</Button>
+    </p>
+  {/if}
+</SettingsSection>
+
+<SettingsSection title="解码与色彩">
+  <ToggleRow
+    label="硬件解码"
+    checked={p.hardwareDecode}
+    onchange={(v) => void save('hardwareDecode', v)}
+  />
+  <ChoiceRow
+    label="动态范围"
+    value={pipeline.dynamicRange}
+    choices={[
+      ['auto', '自动'],
+      ['hdr', 'HDR'],
+      ['sdr', 'SDR'],
+    ]}
+    onchange={(v) => setColor('dynamicRange', v)}
+  />
+  <ChoiceRow
+    label="色调映射"
+    value={pipeline.toneMapping}
+    choices={[
+      ['auto', '自动'],
+      ['bt.2446a', 'BT.2446a'],
+      ['spline', 'Spline'],
+      ['hable', 'Hable'],
+    ]}
+    onchange={(v) => setColor('toneMapping', v)}
+  />
+  <ChoiceRow
+    label="动态范围增强"
+    value={pipeline.rangeBoost}
+    choices={[
+      ['off', '关闭'],
+      ['low', '低'],
+      ['medium', '中'],
+      ['high', '高'],
+    ]}
+    onchange={(v) => setColor('rangeBoost', v)}
+  />
+  <ChoiceRow
+    label="色彩模式"
+    value={pipeline.colorMode}
+    choices={[
+      ['standard', '标准'],
+      ['vivid', '鲜艳'],
+      ['cinema', '影院'],
+    ]}
+    onchange={(v) => setColor('colorMode', v)}
+  />
+  <ToggleRow
+    label="去交错"
+    checked={pipeline.deinterlace}
+    onchange={(v) => setColor('deinterlace', v)}
+  />
+</SettingsSection>
+
+<SettingsSection title="播放行为">
+  <ChoiceRow
+    label="默认倍速"
+    value={String(p.defaultSpeed)}
+    choices={speedChoices}
+    onchange={(v) => void save('defaultSpeed', Number(v))}
+  />
+  <ChoiceRow
+    label="快进和快退步长"
+    value={String(p.seekStepSeconds)}
+    choices={stepChoices}
+    onchange={(v) => void save('seekStepSeconds', Number(v))}
+  />
+  <ToggleRow
+    label="自动连播下一集"
+    checked={p.autoPlayNext}
+    onchange={(v) => void save('autoPlayNext', v)}
+  />
+  <ToggleRow
+    label="自动跳过片头片尾"
+    checked={p.skipIntroOutro}
+    onchange={(v) => void save('skipIntroOutro', v)}
+  />
+</SettingsSection>
+
 <style>
-  .status {
+  .cap-status {
     font-size: 12px;
+    font-weight: 600;
     max-width: 100%;
     text-align: right;
     overflow-wrap: anywhere;
-    line-height: 1.45;
-    font-variant-numeric: tabular-nums;
     color: var(--ink-2);
+  }
+
+  .cap-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 16px;
+    border-top: 1px solid var(--separator);
+    font-size: 12.5px;
+    color: var(--status-danger);
+    overflow-wrap: anywhere;
   }
 </style>

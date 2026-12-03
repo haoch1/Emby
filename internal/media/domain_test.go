@@ -167,35 +167,6 @@ func TestGetHomeDataScopesHiddenLibrariesPerServer(t *testing.T) {
 	}
 }
 
-func TestParseServerTextImportsDonbyLinksJSONAndClipboard(t *testing.T) {
-	const clipboard = `📛【服务器名称】：北极星
-用户名：viewer
-密码：a:b c
-端口：8096
-地址：nas.example.test
-公网线路：https://backup.example.test/proxy/emby/web/index.html
-IPv6 线路：http://[::1]:8096/emby`
-	hint, err := ParseServerText(clipboard)
-	if err != nil || hint.Name != "北极星" || hint.Username != "viewer" || hint.Password != "a:b c" ||
-		hint.Address != "http://nas.example.test:8096" || hint.Port != 8096 || len(hint.Lines) != 3 ||
-		!hint.Lines[0].Primary || hint.Lines[1].Address != "https://backup.example.test/proxy" || hint.Lines[2].Address != "http://[::1]:8096" {
-		t.Fatalf("clipboard import: %+v, %v", hint, err)
-	}
-	for _, raw := range []string{
-		`donby://import?type=jellyfin&address=https%3A%2F%2Fplay.example.test%2Femby&token=abc&userId=viewer&address1=https%3A%2F%2Fbackup.example.test&address1name=Backup`,
-		`{"type":"jellyfin","address":"https://play.example.test/emby?api_key=abc&userid=viewer","backupLines":[{"name":"Backup","url":"https://backup.example.test"}]}`,
-	} {
-		hint, err := ParseServerText(raw)
-		if err != nil || hint.ServerType != "jellyfin" || hint.Address != "https://play.example.test" ||
-			hint.AccessToken != "abc" || hint.UserID != "viewer" || len(hint.Lines) != 2 || hint.Lines[1].Name != "Backup" {
-			t.Fatalf("structured import: %+v, %v", hint, err)
-		}
-	}
-	if _, err := ParseServerText("没有服务器地址"); err == nil {
-		t.Fatal("accepted text with no server address")
-	}
-}
-
 func TestPlaybackSkipMarkersFromEmbyChaptersAndJellyfinSegments(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

@@ -1,6 +1,7 @@
 <script module lang="ts">
   export type IconName =
     | 'sidebar'
+    | 'menu'
     | 'search'
     | 'server'
     | 'history'
@@ -55,7 +56,13 @@
     | 'eye'
     | 'eye-off'
     | 'spinner'
-    | 'terminal';
+    | 'terminal'
+    | 'sun'
+    | 'moon'
+    | 'laptop'
+    | 'infinity'
+    | 'lock'
+    | 'unlock';
 </script>
 
 <script lang="ts">
@@ -90,6 +97,8 @@
     <rect x="3" y="4.5" width="18" height="15" rx="3.2" />
     <path d="M9.2 4.5v15" />
     <path d="M5.6 8.6h1.4M5.6 11.8h1.4" />
+  {:else if name === 'menu'}
+    <path d="M4 7h16M4 12h16M4 17h16" />
   {:else if name === 'search'}
     <circle cx="10.8" cy="10.8" r="6.6" />
     <path d="M15.8 15.8L20.4 20.4" />
@@ -248,7 +257,10 @@
     <path d="M4.5 9.6h3.2L12.5 5.8v12.4L7.7 14.4H4.5a1.2 1.2 0 0 1-1.2-1.2v-2.4a1.2 1.2 0 0 1 1.2-1.2Z" />
     <path d="m16.4 9.6 4.2 4.8M20.6 9.6l-4.2 4.8" />
   {:else if name === 'pin'}
-    <path d="M14.8 4.4 19.6 9.2l-1.9 1.9-3.7 1.1-2.8 2.8.4 3-1.4 1.4-2.8-2.8L4 20l3.4-3.4-2.8-2.8 1.4-1.4 3 .4 2.8-2.8 1.1-3.7Z" fill={filled ? 'currentColor' : 'none'} />
+    <path
+      d="M14.8 4.4 19.6 9.2l-1.9 1.9-3.7 1.1-2.8 2.8.4 3-1.4 1.4-2.8-2.8L4 20l3.4-3.4-2.8-2.8 1.4-1.4 3 .4 2.8-2.8 1.1-3.7Z"
+      fill={filled ? 'currentColor' : 'none'}
+    />
   {:else if name === 'monitor'}
     <rect x="3.5" y="4.5" width="17" height="12" rx="2.2" />
     <path d="M8.5 20h7M12 16.5V20" />
@@ -286,6 +298,22 @@
   {:else if name === 'terminal'}
     <rect x="3" y="4.5" width="18" height="15" rx="3" />
     <path d="m7.5 10 3 2.5-3 2.5M12.8 15h3.7" />
+  {:else if name === 'sun'}
+    <circle cx="12" cy="12" r="4.2" />
+    <path d="M12 2.8v2.2M12 19v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.8 12H5M19 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" />
+  {:else if name === 'moon'}
+    <path d="M20.2 14.3A8.2 8.2 0 0 1 9.7 3.8a8.4 8.4 0 1 0 10.5 10.5Z" />
+  {:else if name === 'laptop'}
+    <rect x="4" y="5" width="16" height="11" rx="2" />
+    <path d="M2.5 19h19" />
+  {:else if name === 'infinity'}
+    <path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z" />
+  {:else if name === 'lock'}
+    <rect x="4.5" y="10.5" width="15" height="9.5" rx="2.2" />
+    <path d="M7.8 10.5V7.6a4.2 4.2 0 0 1 8.4 0v2.9" />
+  {:else if name === 'unlock'}
+    <rect x="4.5" y="10.5" width="15" height="9.5" rx="2.2" />
+    <path d="M7.8 10.5V7.6a4.2 4.2 0 0 1 7.9-2" />
   {/if}
 </svg>
 
