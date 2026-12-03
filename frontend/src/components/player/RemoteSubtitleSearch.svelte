@@ -1,10 +1,10 @@
 <script lang="ts">
   import DarkGlassControls from './DarkGlassControls.svelte';
-  import { emby, errorMessage, isDemoMode, type RemoteSubtitleOption } from '../../lib/api';
+  import { emby, errorMessage, isDemoMode, type RemoteSubtitleOption, type PlaybackSnapshot } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
 
   import { previewCuesFromFile, type PreviewCue } from '../../lib/utils/captionDisplay';
-  let { itemId, sessionId, onImported }: { itemId: string; sessionId: string; onImported: (id: number, cues: PreviewCue[]) => void } = $props();
+  let { sessionId, onImported }: { sessionId: string; onImported: (id: number, cues: PreviewCue[]) => void } = $props();
   let fileInput = $state<HTMLInputElement>();
   let language = $state('chi');
   let results = $state<RemoteSubtitleOption[]>([]);
@@ -23,25 +23,28 @@
   function search() {
     return run(async () => {
       results = [];
-      results = await emby.searchRemoteSubtitles(itemId, language) ?? [];
+      results = await emby.searchRemoteSubtitles(sessionId, language) ?? [];
       if (!results.length) message = '此语言没有可下载的字幕';
     });
   }
   function download(row: RemoteSubtitleOption) {
     return run(async () => {
-      await emby.downloadRemoteSubtitle(itemId, row.id);
-      message = '已保存到媒体库 · ' + row.title;
+      const updated = await emby.loadRemoteSubtitle(sessionId, row, secondary);
+      if (current()) applyTrack(updated);
     });
   }
   async function addFile(path: string, cues?: PreviewCue[]) {
       const updated = await emby.addExternalSubtitle(sessionId, path, secondary);
+      applyTrack(updated, cues);
+  }
+  function applyTrack(updated: PlaybackSnapshot, cues?: PreviewCue[]) {
       if (!current() || updated.sessionId !== sessionId) return;
       if (playerStore.snapshot) {
         playerStore.snapshot = { ...playerStore.snapshot, subtitleTracks: updated.subtitleTracks,
           primarySubId: updated.primarySubId, secondarySubId: updated.secondarySubId };
       }
       if (cues) onImported(secondary ? updated.secondarySubId : updated.primarySubId, cues);
-      message = secondary ? '已载入本地副字幕' : '已载入本地主字幕';
+      message = secondary ? '已载入本次播放的副字幕' : '已载入本次播放的主字幕';
   }
   function pickFile() {
     if (isDemoMode) { fileInput?.click(); return; }
@@ -61,6 +64,10 @@
   }
 </script>
 
+<section><h3>载入位置</h3><div class="inspector-group">
+  <DarkGlassControls kind="select" label="载入字幕位置" value={secondary ? 'secondary' : 'primary'}
+    options={[['primary','主字幕'],['secondary','副字幕']]} onSelect={value => { if (!busy) secondary = value === 'secondary'; }} />
+</div></section>
 <section><h3>在线字幕</h3>
   <div class="inspector-group">
     <DarkGlassControls kind="select" label="字幕搜索语言" value={language}
@@ -69,7 +76,7 @@
     {#each results as row (row.id)}
       <button class="choice" disabled={busy} onclick={() => download(row)}>
         <span class="result-label"><strong>{row.title}</strong>
-          <small>{[row.provider, row.language, row.format?.toUpperCase()].filter(Boolean).join(' · ')} · 下载</small></span>
+          <small>{[row.provider, row.language, row.format?.toUpperCase()].filter(Boolean).join(' · ')} · 载入</small></span>
       </button>
     {/each}
   </div>
@@ -77,8 +84,6 @@
 <section><h3>本地字幕</h3>
   {#if isDemoMode}<input hidden type="file" accept=".srt,.ass,.ssa,.vtt" bind:this={fileInput} onchange={e => importPreview(e.currentTarget.files?.[0])} />{/if}
   <div class="inspector-group">
-    <DarkGlassControls kind="select" label="本地字幕位置" value={secondary ? 'secondary' : 'primary'}
-      options={[['primary','主字幕'],['secondary','副字幕']]} onSelect={value => secondary = value === 'secondary'} />
     <button class="choice" disabled={busy} onclick={pickFile}>选择文件…</button>
   </div>
 </section>

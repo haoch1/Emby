@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Popover } from 'bits-ui';
   import { tick } from 'svelte';
-  import { emby, errorMessage, type LibraryView, type MediaItem } from '../lib/api';
+  import { emby, errorMessage, type HomeShelf, type LibraryView, type MediaItem } from '../lib/api';
   import { appStore } from '../lib/stores/app.svelte';
   import { playerStore } from '../lib/stores/player.svelte';
   import { router } from '../lib/stores/router.svelte';
@@ -43,6 +43,21 @@
   let home = $derived(appStore.homeData);
   let hidden = $derived(themeStore.prefs.hiddenLibraryIds ?? []);
   let libraries = $derived((home?.libraries ?? []).filter((l) => !isLibraryHidden(hidden, server?.id, l.id)));
+  let extraShelves = $state<HomeShelf[]>([]);
+  let shelfBusy = $state(false);
+  let shelves = $derived([...(home?.latestShelves ?? []), ...extraShelves]);
+  let nextLibrary = $derived(libraries.find(l => !shelves.some(s => s.libraryId === l.id)));
+  $effect(() => { void home; extraShelves = []; shelfBusy = false; });
+  async function loadNextShelf() {
+    const library = nextLibrary, snapshot = home;
+    if (shelfBusy || !library || !snapshot) return;
+    shelfBusy = true;
+    try {
+      const items = await emby.getLatestShelf(snapshot.server.id, library.id);
+      if (home === snapshot) extraShelves.push({ libraryId: library.id, title: library.name, items });
+    } catch (err) { if (home === snapshot) report(err); }
+    finally { if (home === snapshot) shelfBusy = false; }
+  }
   let optionsOpen = $state(false);
   let menuLibraries = $state<LibraryView[]>([]);
   let displayedLibraries = $derived(menuLibraries.length ? menuLibraries : (home?.libraries ?? []));
@@ -98,8 +113,13 @@
     busy = true;
     const timer = setTimeout(async () => {
       try {
-        const results = saved ? await emby.getFavorites('', 200) : (await emby.searchMedia(text, id, 80)).flatMap(g => g.items ?? []);
-        if (current) filtered = results ?? [];
+        if (saved) {
+          const results = await emby.getFavorites('', 200);
+          if (current) filtered = results ?? [];
+        } else {
+          const [group] = await emby.searchMedia(text, id, 80);
+          if (current) { filtered = group?.items ?? []; problem = group?.error ?? ''; }
+        }
       } catch (err) { if (current) problem = errorMessage(err); }
       finally { if (current) busy = false; }
     }, saved ? 0 : 320);
@@ -170,15 +190,21 @@
     {:else if home}
       {#if themeStore.prefs.showCarousel && home.heroItems?.length}<HeroCarousel items={home.heroItems} onPlay={play} onDetail={i => router.openDetail(i)}/>{/if}
       {#if libraries.length}<MediaShelf title="我的媒体">{#each libraries as library (library.id)}
-        <LibraryCard {library} thumbUrl={home.latestShelves?.find(s => s.libraryId === library.id)?.items?.[0]?.backdropImageUrl} onclick={() => router.openLibrary(library)}/>
+        <LibraryCard {library} thumbUrl={shelves.find(s => s.libraryId === library.id)?.items?.[0]?.backdropImageUrl} onclick={() => router.openLibrary(library)}/>
       {/each}</MediaShelf>{/if}
       {#if home.continueWatching?.length}<MediaShelf title="继续观看">{#each home.continueWatching as item (item.id)}<LandscapeCard {item} onOpen={i => router.openDetail(i)}/>{/each}</MediaShelf>{/if}
-      {#each home.latestShelves ?? [] as shelf (shelf.libraryId)}
+      {#if home.shelfError}<p class="status" role="status">{home.shelfError}</p>{/if}
+      {#each shelves as shelf (shelf.libraryId)}
         {@const library = libraries.find(l => l.id === shelf.libraryId)}
         {#if library && shelf.items?.length}<MediaShelf title={'最近添加 · ' + library.name} actionLabel="查看全部" onAction={() => router.openLibrary(library)}>
           {#each shelf.items as item (item.id)}<PosterCard {item} onOpen={i => router.openDetail(i)}/>{/each}
         </MediaShelf>{/if}
       {/each}
+      {#if nextLibrary}
+        <button class="more-shelf" disabled={shelfBusy} onclick={loadNextShelf}>
+          {shelfBusy ? '正在加载…' : '加载「' + nextLibrary.name + '」最近添加'}
+        </button>
+      {/if}
       {#if !home.libraries?.length && !home.heroItems?.length}<p class="status">服务器中还没有媒体。</p>{/if}
     {:else if appStore.refreshing}<div class="skeleton loading" aria-label="正在加载媒体库"></div>{/if}
   </div>
@@ -209,6 +235,7 @@
   .home-body > :global(*) { flex-shrink: 0; }
   .results { display: grid; grid-template-columns: repeat(auto-fill,minmax(132px,1fr)); gap: 18px 14px; margin-top: 15px; }
   .status { padding-block: 28px; color: var(--ink-2); }
+  .more-shelf { align-self: center; padding: 9px 18px; color: var(--ink-2); background: var(--surface); border-radius: 999px; }
   h2 { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
   .loading { height: clamp(336px, 43vh, 428px); border-radius: var(--radius-hero); }
   @media(max-width: 820px) { .actions { gap: 4px; } .home-topbar { gap: 6px; } }

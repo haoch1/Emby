@@ -31,6 +31,7 @@ type ServerInput struct {
 	Username   string  `json:"username"`
 	Password   *string `json:"password"`
 	Token      string  `json:"token"`
+	UserID     string  `json:"userId"`
 	ServerType string  `json:"serverType"`
 	Private    bool    `json:"private"`
 }
@@ -115,10 +116,20 @@ func (a *App) SaveServer(ctx context.Context, input ServerInput) (ServerProfile,
 		// The editor sends an empty password when retaining saved credentials.
 		password = nil
 	}
+	if p.ID != "" && p.Address != address {
+		if password == nil && input.Token == "" {
+			return ServerProfile{}, errors.New("更改主线路地址时，请重新输入密码或令牌")
+		}
+		if p.RemoteServerID != "" {
+			if err := a.media.VerifyServerIdentity(ctx, address, p.RemoteServerID); err != nil {
+				return ServerProfile{}, err
+			}
+		}
+	}
 	if changed || input.Token != "" || password != nil {
 		var auth media.AuthResult
 		if input.Token != "" {
-			auth, err = a.media.AuthenticateToken(ctx, address, strings.TrimSpace(input.Token), "")
+			auth, err = a.media.AuthenticateToken(ctx, address, strings.TrimSpace(input.Token), strings.TrimSpace(input.UserID))
 			if password == nil && (changed || p.UserID != auth.UserID) {
 				empty := ""
 				password = &empty
@@ -143,6 +154,7 @@ func (a *App) SaveServer(ctx context.Context, input ServerInput) (ServerProfile,
 			return ServerProfile{}, errors.New("请将不同账号或服务器保存为新连接")
 		}
 		p.Username, p.UserID, p.ServerType = auth.Username, auth.UserID, auth.ServerType
+		p.APIPrefix = &auth.APIPrefix
 		p.RemoteServerID, p.ServerName, token = auth.RemoteServerID, auth.ServerName, auth.AccessToken
 	}
 	if p.ServerType != "jellyfin" && input.ServerType == "jellyfin" {
@@ -206,6 +218,11 @@ func (a *App) SaveServerLine(ctx context.Context, serverID string, line ServerLi
 	if prior >= 0 && p.Lines[prior].Primary && p.Lines[prior].Address != addr {
 		return ServerProfile{}, errors.New("请通过服务器设置修改主线路地址")
 	}
+	if addr != p.Address && (prior < 0 || p.Lines[prior].Address != addr || line.Password != nil) {
+		if err := a.media.VerifyServerIdentity(ctx, addr, p.RemoteServerID); err != nil {
+			return ServerProfile{}, err
+		}
+	}
 	if line.Password != nil {
 		auth, err := a.media.Authenticate(ctx, addr, p.Username, *line.Password)
 		if err != nil {
@@ -215,18 +232,6 @@ func (a *App) SaveServerLine(ctx context.Context, serverID string, line ServerLi
 			return ServerProfile{}, errors.New("线路须指向同一服务器及账户")
 		}
 		token = auth.AccessToken
-	} else if prior >= 0 && p.Lines[prior].Address != addr {
-		// A replacement route must never inherit credentials issued at the previous address.
-		for _, primary := range p.Lines {
-			if primary.Primary {
-				ep, err := a.store.ResolveLineEndpoint(serverID, primary.ID)
-				if err != nil {
-					return ServerProfile{}, err
-				}
-				token = ep.AccessToken
-				break
-			}
-		}
 	}
 	p, err = a.store.SaveServerLine(serverID, line.ServerLine, token)
 	return a.serverView(p), err
@@ -244,9 +249,18 @@ func (a *App) DeleteServerLine(serverID, lineID string) (ServerProfile, error) {
 	return a.serverView(p), err
 }
 
-func (a *App) SwitchServerLine(serverID, lineID string) (ServerProfile, error) {
+func (a *App) SwitchServerLine(ctx context.Context, serverID, lineID string) (ServerProfile, error) {
 	a.serverMu.Lock()
 	defer a.serverMu.Unlock()
+	ep, err := a.store.ResolveLineEndpoint(serverID, lineID)
+	if err != nil {
+		return ServerProfile{}, err
+	}
+	if ep.BackupLine {
+		if err := a.media.VerifyServerIdentity(ctx, ep.Address, ep.RemoteServerID); err != nil {
+			return ServerProfile{}, err
+		}
+	}
 	p, err := a.store.SwitchServerLine(serverID, lineID)
 	if err == nil {
 		a.netMgr.Redirects().Clear()
@@ -266,14 +280,7 @@ func (a *App) TestServerLines(ctx context.Context, serverID string) ([]media.Ser
 		workers.Go(func() {
 			for i := worker; i < len(lines) && ctx.Err() == nil; i += count {
 				line := lines[i]
-				ep, err := a.store.ResolveLineEndpoint(serverID, line.ID)
-				result := media.ServerLineTest{ID: line.ID, Error: "线路不可用"}
-				if err == nil {
-					result, err = a.media.TestServerLine(ctx, mediaEndpoint(ep), line.ID)
-					if err != nil {
-						result.Error = "线路连接失败"
-					}
-				}
+				result, _ := a.media.TestServerLine(ctx, media.Endpoint{Address: line.Address}, line.ID)
 				results[i] = result
 			}
 		})

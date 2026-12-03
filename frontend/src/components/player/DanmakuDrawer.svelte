@@ -8,6 +8,7 @@
   let { title, enabled, onToggle, preview, count }: { title: string; preview: boolean; count: number; enabled: boolean; onToggle: () => void } = $props();
   let picker: HTMLInputElement;
   let searching = $state(false);
+  let matching = $state(false);
   let error = $state('');
   async function importXML(file?: File) {
     if (!file) return;
@@ -17,9 +18,12 @@
     finally { picker.value = ''; }
   }
   async function rematch() {
+    if (matching) return;
+    matching = true;
     error = '';
-    try { await playerStore.syncDanmaku(); }
+    try { await playerStore.syncDanmaku(true); }
     catch (err) { error = errorMessage(err); }
+    finally { matching = false; }
   }
 </script>
 
@@ -33,7 +37,7 @@
 <section><h3>DandanPlay v2</h3>
   <div class="inspector-group">
     <small class="detail" role="status">{playerStore.danmakuBusy ? '正在载入…' : preview ? '演示弹幕' : playerStore.danmaku?.matched ? '已匹配' : '尚未匹配'} · {count} 条</small>
-    <div class="actions detail"><button disabled={playerStore.danmakuBusy} onclick={rematch}>重新匹配</button>
+    <div class="actions detail"><button disabled={matching || playerStore.danmakuBusy} onclick={rematch}>{matching ? '匹配中…' : '重新匹配'}</button>
       <button aria-expanded={searching} onclick={() => searching = !searching}>手动搜索</button>
       <button disabled={playerStore.danmakuBusy} onclick={() => picker.click()}>导入 XML</button></div>
   </div>

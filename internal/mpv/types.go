@@ -138,6 +138,7 @@ type Snapshot struct {
 	Paused            bool
 	Buffering         bool
 	Seeking           bool
+	Seekable          bool
 	PositionSeconds   float64
 	DurationSeconds   float64
 	BufferedSeconds   float64

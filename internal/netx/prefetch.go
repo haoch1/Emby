@@ -22,7 +22,8 @@ var ErrRangeNotSupported = errors.New("upstream does not support byte ranges")
 type chunkKey struct {
 	url   string
 	scope [32]byte
-	index int64
+	start int64
+	end   int64
 	total int64
 }
 
@@ -128,6 +129,8 @@ func (p *RangePrefetcher) StreamSessionRange(
 
 	firstChunk := start / p.chunkSize
 	lastChunk := end / p.chunkSize
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	scope := headerScope(headers)
 	if namespace != "" {
 		scope = sha256.Sum256(append(scope[:], namespace...))
@@ -138,42 +141,34 @@ func (p *RangePrefetcher) StreamSessionRange(
 			return ctx.Err()
 		}
 		chunkStart := idx * p.chunkSize
-		chunkData, err := p.fetchChunk(ctx, client, targetURL, headers, scope, idx, totalLen)
+		lo, hi := max(chunkStart, start), chunkStart+min(p.chunkSize-1, end-chunkStart)
+		chunkData, err := p.fetchChunk(ctx, client, targetURL, headers, scope, lo, hi, totalLen)
 		if err != nil {
 			return err
 		}
-		p.scheduleLookahead(ctx, client, targetURL, headers, scope, idx+1, totalLen)
-
-		sliceFrom := int64(0)
-		if start > chunkStart {
-			sliceFrom = start - chunkStart
+		p.scheduleLookahead(ctx, client, targetURL, headers, scope, idx+1, end, totalLen)
+		n, err := w.Write(chunkData)
+		if err != nil {
+			return err
 		}
-		sliceTo := int64(len(chunkData))
-		if chunkEnd := chunkStart + sliceTo - 1; chunkEnd > end {
-			sliceTo = end - chunkStart + 1
-		}
-		if sliceFrom < sliceTo {
-			n, werr := w.Write(chunkData[sliceFrom:sliceTo])
-			if werr != nil {
-				return werr
-			}
-			if int64(n) != sliceTo-sliceFrom {
-				return io.ErrShortWrite
-			}
+		if n != len(chunkData) {
+			return io.ErrShortWrite
 		}
 	}
 	return nil
 }
 
-func (p *RangePrefetcher) scheduleLookahead(ctx context.Context, client *http.Client, targetURL string, headers http.Header, scope [32]byte, startChunk, totalLen int64) {
+func (p *RangePrefetcher) scheduleLookahead(ctx context.Context, client *http.Client, targetURL string, headers http.Header, scope [32]byte, startChunk, end, totalLen int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.enabled {
 		return
 	}
-	last := min((totalLen-1)/p.chunkSize, startChunk+int64(p.concurrency)-2)
+	last := min(end/p.chunkSize, startChunk+int64(p.concurrency)-2)
 	for idx := startChunk; idx <= last && p.lookahead < p.concurrency-1; idx++ {
-		key := chunkKey{url: targetURL, scope: scope, index: idx, total: totalLen}
+		lo := idx * p.chunkSize
+		hi := lo + min(p.chunkSize-1, end-lo)
+		key := chunkKey{url: targetURL, scope: scope, start: lo, end: hi, total: totalLen}
 		if hit, ok := p.cache[key]; ok && time.Now().Before(hit.expires) {
 			continue
 		}
@@ -181,12 +176,12 @@ func (p *RangePrefetcher) scheduleLookahead(ctx context.Context, client *http.Cl
 			continue
 		}
 		p.lookahead++
-		go func(chunk int64) {
-			_, _ = p.fetchChunk(context.WithoutCancel(ctx), client, targetURL, headers, scope, chunk, totalLen)
+		go func() {
+			_, _ = p.fetchChunk(ctx, client, targetURL, headers, scope, lo, hi, totalLen)
 			p.mu.Lock()
 			p.lookahead--
 			p.mu.Unlock()
-		}(idx)
+		}()
 	}
 }
 
@@ -212,9 +207,9 @@ func (p *RangePrefetcher) fetchChunk(
 	targetURL string,
 	headers http.Header,
 	scope [32]byte,
-	index, totalLen int64,
+	start, end, totalLen int64,
 ) ([]byte, error) {
-	key := chunkKey{url: targetURL, scope: scope, index: index, total: totalLen}
+	key := chunkKey{url: targetURL, scope: scope, start: start, end: end, total: totalLen}
 
 	p.mu.Lock()
 	if hit, ok := p.cache[key]; ok && time.Now().Before(hit.expires) {
@@ -229,7 +224,7 @@ func (p *RangePrefetcher) fetchChunk(
 		select {
 		case <-call.done:
 			if errors.Is(call.err, context.Canceled) && ctx.Err() == nil {
-				return p.fetchChunk(ctx, client, targetURL, headers, scope, index, totalLen)
+				return p.fetchChunk(ctx, client, targetURL, headers, scope, start, end, totalLen)
 			}
 			return call.data, call.err
 		case <-ctx.Done():
@@ -241,8 +236,6 @@ func (p *RangePrefetcher) fetchChunk(
 	generation := p.generation
 	p.mu.Unlock()
 
-	start := index * p.chunkSize
-	end := start + min(p.chunkSize, totalLen-start) - 1
 	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	data, err := doRangeRequest(fetchCtx, client, targetURL, headers, start, end, totalLen)

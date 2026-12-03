@@ -46,12 +46,21 @@ func mapMediaStreams(raw []rawStreamDTO) []MediaStream {
 			IsExternal: st.IsExternal, Channels: st.Channels, ChannelLayout: st.ChannelLayout,
 			Width: st.Width, Height: st.Height, VideoRange: st.VideoRange, FPS: fps,
 			Profile: st.Profile, BitDepth: st.BitDepth, Bitrate: st.BitRate,
-			VideoRangeType: st.VideoRangeType, ColorTransfer: st.ColorTransfer,
+			VideoRangeType: streamRangeType(st), ColorTransfer: st.ColorTransfer,
 			ColorPrimaries: st.ColorPrimaries, ColorSpace: st.ColorSpace, SampleRate: st.SampleRate,
 			DeliveryURL: publicDeliveryURL(st.DeliveryURL), IsHearingImpaired: st.IsHearingImpaired,
 		})
 	}
 	return streams
+}
+
+func streamRangeType(st rawStreamDTO) string {
+	for _, value := range []string{st.ExtendedVideoType, st.ExtendedVideoSubType, st.VideoRangeType} {
+		if value != "" && !strings.EqualFold(value, "None") {
+			return value
+		}
+	}
+	return ""
 }
 
 func publicDeliveryURL(raw string) string {

@@ -25,6 +25,8 @@ type ResolvedTarget struct {
 	FinalURL      string
 	CrossOrigin   bool
 	StatusCode    int
+	RetryAfter    string
+	ContentType   string
 	ContentLength int64
 	AcceptRanges  bool
 	ExpiresAt     time.Time
@@ -216,7 +218,6 @@ func (c *RedirectCache) walkHops(
 		loc := resp.Header.Get("Location")
 		status := resp.StatusCode
 		contentRange := resp.Header.Get("Content-Range")
-		acceptRanges := strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes")
 		contentLen := resp.ContentLength
 		resp.Body.Close()
 
@@ -238,9 +239,7 @@ func (c *RedirectCache) walkHops(
 		}
 
 		totalLen := parseTotalLength(contentRange, status, contentLen)
-		if totalLen > 0 && status == http.StatusPartialContent {
-			acceptRanges = true
-		}
+		acceptRanges := totalLen > 0 && status == http.StatusPartialContent && contentRange == fmt.Sprintf("bytes 0-0/%d", totalLen)
 		if minTTL <= 0 {
 			minTTL = defaultRedirectTTL
 		}
@@ -249,6 +248,8 @@ func (c *RedirectCache) walkHops(
 			FinalURL:      curURL.String(),
 			CrossOrigin:   crossedOrigin,
 			StatusCode:    status,
+			RetryAfter:    resp.Header.Get("Retry-After"),
+			ContentType:   resp.Header.Get("Content-Type"),
 			ContentLength: totalLen,
 			AcceptRanges:  acceptRanges,
 			ExpiresAt:     c.now().Add(minTTL),

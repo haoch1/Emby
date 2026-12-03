@@ -5,6 +5,8 @@ package danmaku
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +14,12 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"time"
 
 	"emby/internal/netx"
 	"emby/internal/textconv"
@@ -52,162 +55,177 @@ func NewClient(mgr *netx.Manager) *Client {
 
 var releaseTagRe = regexp.MustCompile(`(?i)(\[[^\]]*\]|\([^)]*\)|\b(2160p|1080p|720p|4k|hdr|hevc|x265|x264|aac|flac|web-dl|bluray)\b)`)
 
-// Search performs 3-way recall across /search/episodes and /search/anime -> /bangumi/{id}.
+type searchEpisode struct {
+	EpisodeID    json.RawMessage
+	EpisodeTitle string
+}
+type searchAnime struct {
+	AnimeID    json.RawMessage
+	AnimeTitle string
+	Episodes   []searchEpisode
+}
+
+type responseStatus struct {
+	Success   *bool
+	ErrorCode int
+}
+
+func (s responseStatus) check() error {
+	if s.Success != nil && !*s.Success || s.ErrorCode != 0 {
+		return fmt.Errorf("弹幕源拒绝请求（错误码 %d）", s.ErrorCode)
+	}
+	return nil
+}
+
+func sourceBase(address string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", errors.New("无效的弹幕源地址")
+	}
+	base := strings.TrimRight(u.String(), "/")
+	if !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/api/v2") {
+		base += "/api/v2"
+	}
+	return base, nil
+}
+
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("弹幕源返回 HTTP %d", int(e)) }
+
+func missingEndpoint(err error) bool {
+	return errors.Is(err, statusError(http.StatusNotFound)) || errors.Is(err, statusError(http.StatusMethodNotAllowed))
+}
+
+// Prefer the episode endpoint. Only request show details when the first response
+// does not provide the requested episode or the provider lacks that endpoint.
 func (c *Client) Search(ctx context.Context, baseAddr, animeQuery, episodeQuery string) ([]Match, error) {
-	base := strings.TrimRight(strings.TrimSpace(baseAddr), "/")
-	if base == "" {
-		return nil, errors.New("弹幕源地址为空")
-	}
-	cleaned := normalizeQueryTitle(animeQuery)
-	if cleaned == "" {
-		cleaned = strings.TrimSpace(animeQuery)
-	}
-	if cleaned == "" {
-		return []Match{}, nil
-	}
-
-	var mu sync.Mutex
-	seen := make(map[string]struct{})
-	results := []Match{}
-	appendMatches := func(list []Match) {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, m := range list {
-			if m.EpisodeID == "" {
-				continue
-			}
-			if _, ok := seen[m.EpisodeID]; ok {
-				continue
-			}
-			seen[m.EpisodeID] = struct{}{}
-			results = append(results, m)
-		}
-	}
-
-	var wg sync.WaitGroup
-	var episodeErr, animeErr error
-	// Recall 1: /search/episodes
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		q := url.Values{"anime": {cleaned}}
-		if ep := strings.TrimSpace(episodeQuery); ep != "" {
-			q.Set("episode", ep)
-		}
-		var dto struct {
-			Animes []struct {
-				AnimeTitle string `json:"animeTitle"`
-				Episodes   []struct {
-					EpisodeID    json.RawMessage `json:"episodeId"`
-					EpisodeTitle string          `json:"episodeTitle"`
-				} `json:"episodes"`
-			} `json:"animes"`
-		}
-		if err := c.getJSON(ctx, base+"/search/episodes?"+q.Encode(), &dto); err == nil {
-			var batch []Match
-			for _, a := range dto.Animes {
-				for _, e := range a.Episodes {
-					batch = append(batch, Match{
-						EpisodeID:    rawIDString(e.EpisodeID),
-						AnimeTitle:   a.AnimeTitle,
-						EpisodeTitle: e.EpisodeTitle,
-					})
-				}
-			}
-			appendMatches(batch)
-		} else {
-			episodeErr = err
-		}
-	}()
-
-	// Recall 2 & 3: /search/anime -> /bangumi/{id}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		q := url.Values{"keyword": {cleaned}}
-		var dto struct {
-			Animes []struct {
-				AnimeID    json.RawMessage `json:"animeId"`
-				AnimeTitle string          `json:"animeTitle"`
-			} `json:"animes"`
-		}
-		if err := c.getJSON(ctx, base+"/search/anime?"+q.Encode(), &dto); err != nil {
-			animeErr = err
-			return
-		}
-		limit := min(3, len(dto.Animes))
-		var bwg sync.WaitGroup
-		for _, a := range dto.Animes[:limit] {
-			aid := rawIDString(a.AnimeID)
-			if aid == "" {
-				continue
-			}
-			bwg.Add(1)
-			go func(animeID, title string) {
-				defer bwg.Done()
-				var bdto struct {
-					Bangumi struct {
-						AnimeTitle string `json:"animeTitle"`
-						Episodes   []struct {
-							EpisodeID    json.RawMessage `json:"episodeId"`
-							EpisodeTitle string          `json:"episodeTitle"`
-						} `json:"episodes"`
-					} `json:"bangumi"`
-				}
-				if err := c.getJSON(ctx, base+"/bangumi/"+url.PathEscape(animeID), &bdto); err == nil {
-					var batch []Match
-					t := bdto.Bangumi.AnimeTitle
-					if t == "" {
-						t = title
-					}
-					for _, e := range bdto.Bangumi.Episodes {
-						batch = append(batch, Match{
-							EpisodeID:    rawIDString(e.EpisodeID),
-							AnimeTitle:   t,
-							EpisodeTitle: e.EpisodeTitle,
-						})
-					}
-					appendMatches(batch)
-				}
-			}(aid, a.AnimeTitle)
-		}
-		bwg.Wait()
-	}()
-
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
+	base, err := sourceBase(baseAddr)
+	if err != nil {
 		return nil, err
 	}
-	if episodeErr != nil && animeErr != nil {
-		return nil, errors.Join(episodeErr, animeErr)
+	title := normalizeQueryTitle(animeQuery)
+	if title == "" {
+		title = strings.TrimSpace(animeQuery)
 	}
-	epFilter := strings.ToLower(strings.TrimSpace(episodeQuery))
-	sort.SliceStable(results, func(i, j int) bool {
-		a, b := results[i], results[j]
-		if epFilter != "" {
-			ma := strings.Contains(strings.ToLower(a.EpisodeTitle), epFilter)
-			mb := strings.Contains(strings.ToLower(b.EpisodeTitle), epFilter)
-			if ma != mb {
-				return ma
+	if title == "" {
+		return []Match{}, nil
+	}
+	query := url.Values{"anime": {title}}
+	episodeQuery = strings.TrimSpace(episodeQuery)
+	if episodeQuery != "" {
+		query.Set("episode", episodeQuery)
+	}
+	var page struct {
+		responseStatus
+		Animes []searchAnime
+	}
+	episodeErr := c.getJSON(ctx, base+"/search/episodes?"+query.Encode(), &page)
+	if episodeErr != nil && !missingEndpoint(episodeErr) {
+		return nil, episodeErr
+	}
+	if err := page.check(); err != nil {
+		return nil, err
+	}
+	result := []Match{}
+	seen := make(map[string]bool)
+	satisfied := false
+	add := func(anime searchAnime) {
+		for _, episode := range anime.Episodes {
+			id := rawIDString(episode.EpisodeID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			result = append(result, Match{id, anime.AnimeTitle, episode.EpisodeTitle})
+			if matchesEpisode(episode.EpisodeTitle, episodeQuery) {
+				satisfied = true
 			}
 		}
-		exactA := strings.EqualFold(normalizeQueryTitle(a.AnimeTitle), cleaned)
-		exactB := strings.EqualFold(normalizeQueryTitle(b.AnimeTitle), cleaned)
-		if exactA != exactB {
-			return exactA
+	}
+	for _, anime := range page.Animes {
+		add(anime)
+	}
+	if !satisfied {
+		var shows struct {
+			responseStatus
+			Animes []searchAnime
+		}
+		err := c.getJSON(ctx, base+"/search/anime?"+url.Values{"keyword": {title}}.Encode(), &shows)
+		if err != nil {
+			if episodeErr == nil && missingEndpoint(err) {
+				return result, nil
+			}
+			return nil, err
+		}
+		if err := shows.check(); err != nil {
+			return nil, err
+		}
+		for _, anime := range shows.Animes[:min(3, len(shows.Animes))] {
+			if len(anime.Episodes) > 0 {
+				add(anime)
+				continue
+			}
+			id := rawIDString(anime.AnimeID)
+			if id == "" {
+				continue
+			}
+			var detail struct {
+				responseStatus
+				Bangumi searchAnime
+			}
+			if err := c.getJSON(ctx, base+"/bangumi/"+url.PathEscape(id), &detail); err != nil {
+				if missingEndpoint(err) {
+					continue
+				}
+				return nil, err
+			}
+			if err := detail.check(); err != nil {
+				return nil, err
+			}
+			if detail.Bangumi.AnimeTitle == "" {
+				detail.Bangumi.AnimeTitle = anime.AnimeTitle
+			}
+			add(detail.Bangumi)
+		}
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		a, b := result[i], result[j]
+		if ma, mb := matchesEpisode(a.EpisodeTitle, episodeQuery), matchesEpisode(b.EpisodeTitle, episodeQuery); ma != mb {
+			return ma
+		}
+		if ma, mb := strings.EqualFold(normalizeQueryTitle(a.AnimeTitle), title), strings.EqualFold(normalizeQueryTitle(b.AnimeTitle), title); ma != mb {
+			return ma
 		}
 		idA, _ := strconv.ParseInt(a.EpisodeID, 10, 64)
 		idB, _ := strconv.ParseInt(b.EpisodeID, 10, 64)
 		return idA < idB
 	})
-	return results, nil
+	return result, nil
+}
+
+var episodeNumberRE = regexp.MustCompile(`(?i)(?:第\s*|\b(?:ep(?:isode)?|e)\s*|^\s*|s\d+e)0*(\d+)(?:\s*[集话話回]|\b|$)`)
+
+func matchesEpisode(title, query string) bool {
+	if query == "" {
+		return true
+	}
+	if n, err := strconv.Atoi(query); err == nil {
+		match := episodeNumberRE.FindStringSubmatch(title)
+		if len(match) < 2 {
+			return false
+		}
+		got, err := strconv.Atoi(match[1])
+		return err == nil && got == n
+	}
+	return strings.Contains(strings.ToLower(title), strings.ToLower(query))
 }
 
 // AutoMatch queries /match first and falls back to title search when unmatched.
 func (c *Client) AutoMatch(ctx context.Context, baseAddr, fileName string, durationSec float64, fallbackTitle, fallbackEpisode string) (*Match, error) {
-	base := strings.TrimRight(strings.TrimSpace(baseAddr), "/")
-	if base == "" {
-		return nil, errors.New("弹幕源地址为空")
+	base, err := sourceBase(baseAddr)
+	if err != nil {
+		return nil, err
 	}
 	reqBody := map[string]any{
 		"fileName":      fileName,
@@ -217,6 +235,7 @@ func (c *Client) AutoMatch(ctx context.Context, baseAddr, fileName string, durat
 		"matchMode":     "fileNameOnly",
 	}
 	var matchDTO struct {
+		responseStatus
 		IsMatched bool `json:"isMatched"`
 		Matches   []struct {
 			EpisodeID    json.RawMessage `json:"episodeId"`
@@ -224,7 +243,14 @@ func (c *Client) AutoMatch(ctx context.Context, baseAddr, fileName string, durat
 			EpisodeTitle string          `json:"episodeTitle"`
 		} `json:"matches"`
 	}
-	if err := c.postJSON(ctx, base+"/match", reqBody, &matchDTO); err == nil && matchDTO.IsMatched && len(matchDTO.Matches) > 0 {
+	err = c.postJSON(ctx, base+"/match", reqBody, &matchDTO)
+	if err != nil && !missingEndpoint(err) {
+		return nil, err
+	}
+	if err := matchDTO.check(); err != nil {
+		return nil, err
+	}
+	if matchDTO.IsMatched && len(matchDTO.Matches) == 1 {
 		first := matchDTO.Matches[0]
 		if eid := rawIDString(first.EpisodeID); eid != "" {
 			return &Match{
@@ -239,25 +265,46 @@ func (c *Client) AutoMatch(ctx context.Context, baseAddr, fileName string, durat
 	if err != nil || len(candidates) == 0 {
 		return nil, err
 	}
-	picked := candidates[0]
-	return &picked, nil
+	var picked *Match
+	for _, candidate := range candidates {
+		if !strings.EqualFold(normalizeQueryTitle(candidate.AnimeTitle), normalizeQueryTitle(fallbackTitle)) || !matchesEpisode(candidate.EpisodeTitle, fallbackEpisode) {
+			continue
+		}
+		if picked != nil {
+			return nil, nil
+		}
+		picked = &candidate
+	}
+	return picked, nil
 }
 
 // LoadComments retrieves, filters, converts (S2T/T2S), and sorts danmaku comments.
 func (c *Client) LoadComments(ctx context.Context, baseAddr, episodeID, tcMode, blockSpec string) ([]Comment, error) {
-	base := strings.TrimRight(strings.TrimSpace(baseAddr), "/")
-	if base == "" || episodeID == "" {
+	base, err := sourceBase(baseAddr)
+	if err != nil || episodeID == "" {
 		return nil, errors.New("弹幕参数无效")
 	}
 	var dto struct {
+		responseStatus
 		Comments []struct {
 			P string `json:"p"`
 			M string `json:"m"`
 		} `json:"comments"`
 	}
 	u := fmt.Sprintf("%s/comment/%s?withRelated=true&chConvert=0", base, url.PathEscape(episodeID))
-	if err := c.getJSON(ctx, u, &dto); err != nil {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
 		return nil, err
+	}
+	// Feature-length movies on compatible sources can contain over 100k comments.
+	if err := c.readJSON(req, &dto, 64<<20); err != nil {
+		return nil, err
+	}
+	if err := dto.check(); err != nil {
+		return nil, err
+	}
+	if dto.Comments == nil {
+		return nil, errors.New("弹幕源返回了无法识别的评论格式")
 	}
 
 	filter := compileBlockFilter(blockSpec)
@@ -299,16 +346,7 @@ func (c *Client) getJSON(ctx context.Context, target string, out any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.netMgr.ExternalClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("danmaku status %d", resp.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
+	return c.readJSON(req, out, 8<<20)
 }
 
 func (c *Client) postJSON(ctx context.Context, target string, body, out any) error {
@@ -321,16 +359,48 @@ func (c *Client) postJSON(ctx context.Context, target string, body, out any) err
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return c.readJSON(req, out, 8<<20)
+}
+
+func (c *Client) readJSON(req *http.Request, out any, limit int64) error {
 	req.Header.Set("Accept", "application/json")
+	if strings.EqualFold(req.URL.Host, "api.dandanplay.net") && req.URL.Scheme == "https" {
+		appID, secret := os.Getenv("DANDANPLAY_APP_ID"), os.Getenv("DANDANPLAY_APP_SECRET")
+		if appID == "" || secret == "" {
+			return errors.New("弹弹play 官方源需要已获批的应用凭据，请配置凭据或添加自己的兼容源")
+		}
+		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+		sum := sha256.Sum256([]byte(appID + timestamp + strings.ToLower(req.URL.EscapedPath()) + secret))
+		req.Header.Set("X-AppId", appID)
+		req.Header.Set("X-Timestamp", timestamp)
+		req.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(sum[:]))
+	}
 	resp, err := c.netMgr.ExternalClient().Do(req)
 	if err != nil {
-		return err
+		if req.Context().Err() != nil {
+			return req.Context().Err()
+		}
+		return errors.New("弹幕源连接失败")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("danmaku status %d", resp.StatusCode)
+		return statusError(resp.StatusCode)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
+	reader := &io.LimitedReader{R: resp.Body, N: limit + 1}
+	decoder := json.NewDecoder(reader)
+	err = decoder.Decode(out)
+	if err == nil {
+		if eof := decoder.Decode(new(json.RawMessage)); eof != io.EOF {
+			err = errors.New("trailing content")
+		}
+	}
+	if reader.N == 0 {
+		return errors.New("弹幕源响应超过大小限制")
+	}
+	if err != nil {
+		return errors.New("弹幕源返回了无效的 JSON")
+	}
+	return nil
 }
 
 func parsePField(p string) (timeSec float64, mode string, color int, valid bool) {

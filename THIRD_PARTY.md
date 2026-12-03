@@ -4,6 +4,8 @@
 
 - **libmpv 0.42.0**　动态加载官方 Windows x64 LGPL 构建的 `runtime/libmpv-2.dll`，负责音视频解码、渲染输出及 `libass` 字幕绘制，完整许可文本随包附带于 `runtime/LICENSES/LICENSE.LGPL`。 [mpv 发布页](https://github.com/mpv-player/mpv/releases/tag/v0.42.0)
 - **Wails v3**　提供 Go 桌面应用生命周期管理、RPC 通信绑定及 WebView2 DirectComposition 宿主封装。 [Wails](https://github.com/wailsapp/wails)
+- **go-ieproxy**　读取 Windows 用户配置的静态代理和 PAC 规则，使用 MIT 许可证。 [项目及许可证](https://github.com/mattn/go-ieproxy/tree/v0.0.12)
+- **chardet**　通过 ICU 字符集检测算法区分旧字幕使用的 Big5 和 GB18030，使用 MIT 许可证。 [项目及许可证](https://github.com/saintfish/chardet)
 - **Svelte 5 与 Bits UI**　提供响应式桌面用户界面框架及无障碍弹出层、对话框原语。 [Svelte](https://github.com/sveltejs/svelte) · [Bits UI](https://github.com/huntabyte/bits-ui)
 - **Go 扩展库**　`golang.org/x/sys` 用于调用 Windows 底层 API，`golang.org/x/text` 用于本地与远程字幕字符编码识别与转换。 [x/sys](https://github.com/golang/sys) · [x/text](https://github.com/golang/text)
 
@@ -17,4 +19,4 @@
 ## 兼容协议与接口
 
 - **Emby / Jellyfin HTTP API**　媒体库索引、流媒体信息查询及观看进度同步协议。 [Emby](https://emby.media/) · [Jellyfin](https://jellyfin.org/)
-- **DandanPlay v2 API**　弹幕检索与时间轴评论加载兼容协议。 [弹弹Play](https://www.dandanplay.com/)
+- **弹弹play开放弹幕网络**　可在设置中添加 DandanPlay v2 兼容源，支持填写服务根地址或完整的 `/api/v2` 地址。连接官方源时，启动播放器前通过环境变量 `DANDANPLAY_APP_ID` 和 `DANDANPLAY_APP_SECRET` 提供获批应用的凭据，客户端只向官方 API 发送签名。 [弹弹play](https://www.dandanplay.com/) · [接入文档](https://doc.dandanplay.com/open/)

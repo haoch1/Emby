@@ -65,7 +65,9 @@ func (a *App) danmakuItem(itemID string) (danmakuItem, error) {
 		if p.plan.EpisodeNumber > 0 {
 			item.episode = strconv.Itoa(p.plan.EpisodeNumber)
 		}
-		item.filename = path.Base(strings.ReplaceAll(p.plan.Version.Name, "\\", "/"))
+		name, _, _ := strings.Cut(p.plan.Version.Name, "?")
+		name, _, _ = strings.Cut(name, "#")
+		item.filename = path.Base(strings.ReplaceAll(name, "\\", "/"))
 		if item.filename == "." || path.Ext(item.filename) == "" {
 			item.filename = strings.TrimSpace(p.plan.SeriesName + " " + p.plan.EpisodeCode + " " + p.plan.ItemName)
 		}
@@ -79,6 +81,14 @@ func (a *App) danmakuItem(itemID string) (danmakuItem, error) {
 }
 
 func (a *App) GetDanmakuStatus(ctx context.Context, itemID string) (DanmakuMatchStatus, error) {
+	return a.matchDanmaku(ctx, itemID, false)
+}
+
+func (a *App) RematchDanmaku(ctx context.Context, itemID string) (DanmakuMatchStatus, error) {
+	return a.matchDanmaku(ctx, itemID, true)
+}
+
+func (a *App) matchDanmaku(ctx context.Context, itemID string, manual bool) (DanmakuMatchStatus, error) {
 	status := DanmakuMatchStatus{ItemID: itemID}
 	item, err := a.danmakuItem(itemID)
 	if err != nil {
@@ -91,17 +101,17 @@ func (a *App) GetDanmakuStatus(ctx context.Context, itemID string) (DanmakuMatch
 			binding, ok = a.store.GetDanmakuBinding(itemID)
 		}
 	}
-	if ok && binding.Disabled {
+	if !manual && ok && binding.Disabled {
 		return status, nil
 	}
 	a.danmakuMu.Lock()
-	if a.danmakuLoaded.samePlayback(item) && a.danmakuStatus.SourceID == "" && a.danmakuStatus.Matched {
+	if !manual && a.danmakuLoaded.samePlayback(item) && a.danmakuStatus.SourceID == "" && a.danmakuStatus.Matched {
 		status = a.danmakuStatus
 		a.danmakuMu.Unlock()
 		return status, nil
 	}
 	a.danmakuMu.Unlock()
-	if episodeID := numericEpisodeID(binding.EpisodeID); episodeID > 0 {
+	if episodeID := numericEpisodeID(binding.EpisodeID); !manual && episodeID > 0 {
 		for _, source := range prefs.Sources {
 			if source.ID == binding.SourceID {
 				status.EpisodeID, status.SourceID, status.Matched = episodeID, source.ID, true
@@ -114,29 +124,46 @@ func (a *App) GetDanmakuStatus(ctx context.Context, itemID string) (DanmakuMatch
 			}
 		}
 	}
-	if !prefs.Enabled || !prefs.AutoMatch || item.title == "" {
+	if !manual && (!prefs.Enabled || !prefs.AutoMatch) || item.title == "" {
 		return status, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	var failures []error
 	for _, source := range prefs.Sources {
-		match, err := a.danmaku.AutoMatch(ctx, source.Address, item.filename, item.duration, item.title, item.episode)
+		attempt, stop := context.WithTimeout(ctx, 25*time.Second)
+		match, err := a.danmaku.AutoMatch(attempt, source.Address, item.filename, item.duration, item.title, item.episode)
+		stop()
 		if ctx.Err() != nil {
-			break
+			return status, ctx.Err()
 		}
-		if err != nil || match == nil {
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if match == nil {
 			continue
 		}
 		if id := numericEpisodeID(match.EpisodeID); id > 0 {
 			return DanmakuMatchStatus{ItemID: itemID, EpisodeID: id, SourceID: source.ID, Matched: true}, nil
 		}
 	}
+	if len(failures) > 0 && len(failures) == len(prefs.Sources) {
+		return status, errors.Join(failures...)
+	}
 	return status, nil
 }
 
-func (a *App) SearchDanmaku(ctx context.Context, keyword string) ([]DanmakuAnimeMatch, error) {
+func (a *App) SearchDanmaku(ctx context.Context, keyword, sourceID string) ([]DanmakuAnimeMatch, error) {
 	keyword = strings.TrimSpace(keyword)
 	sources := a.store.DanmakuSources()
+	if sourceID != "" {
+		index := slices.IndexFunc(sources, func(s store.DanmakuSource) bool { return s.ID == sourceID })
+		if index < 0 {
+			return nil, errors.New("弹幕源不存在")
+		}
+		sources = sources[index : index+1]
+	}
 	result := []DanmakuAnimeMatch{}
 	if keyword == "" || len(sources) == 0 {
 		return result, nil
@@ -164,7 +191,7 @@ func (a *App) SearchDanmaku(ctx context.Context, keyword string) ([]DanmakuAnime
 		return nil, ctx.Err()
 	}
 	if !slices.Contains(errs, nil) {
-		return nil, errors.New("无法搜索弹幕源")
+		return nil, errors.Join(errs...)
 	}
 	for _, m := range matches {
 		result = append(result, m...)

@@ -53,29 +53,44 @@ func textFormat(format string) bool {
 	}
 }
 
-func (a *App) subtitleEndpoint(itemID string) (media.Endpoint, error) {
+func (a *App) subtitlePlayback(sessionID string) (*playback, error) {
 	a.playMu.Lock()
 	defer a.playMu.Unlock()
-	if p := a.play; p != nil && !p.finished && p.plan.ItemID == itemID {
-		return p.endpoint, nil
+	p, err := a.playbackByID(sessionID)
+	if err != nil || p.finished {
+		return nil, errPlaybackSession
 	}
-	return a.endpoint("")
+	return p, nil
 }
 
-func (a *App) SearchRemoteSubtitles(ctx context.Context, itemID, language string) ([]media.RemoteSubtitleOption, error) {
-	ep, err := a.subtitleEndpoint(itemID)
+func (a *App) SearchRemoteSubtitles(ctx context.Context, sessionID, language string) ([]media.RemoteSubtitleOption, error) {
+	p, err := a.subtitlePlayback(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	return a.media.SearchRemoteSubtitles(ctx, ep, itemID, language)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(p.ctx, cancel)
+	defer stop()
+	return a.media.SearchRemoteSubtitles(ctx, p.endpoint, p.plan.ItemID, p.plan.MediaSourceID, language)
 }
 
-func (a *App) DownloadRemoteSubtitle(ctx context.Context, itemID, subtitleID string) error {
-	ep, err := a.subtitleEndpoint(itemID)
+func (a *App) LoadRemoteSubtitle(ctx context.Context, sessionID string, subtitle media.RemoteSubtitleOption, asSecondary bool) (PlaybackSnapshot, error) {
+	p, err := a.subtitlePlayback(sessionID)
 	if err != nil {
-		return err
+		return PlaybackSnapshot{}, err
 	}
-	return a.media.DownloadRemoteSubtitle(ctx, ep, itemID, subtitleID)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(p.ctx, cancel)
+	defer stop()
+	data, err := a.media.ReadProviderSubtitle(ctx, p.endpoint, subtitle.ID)
+	if err != nil {
+		return PlaybackSnapshot{}, err
+	}
+	return a.addSessionSubtitle(ctx, sessionID, asSecondary, func(token string) (media.UpstreamSubtitle, string, error) {
+		return a.gateway.RegisterProviderSubtitle(token, subtitle, data)
+	})
 }
 
 func (a *App) PickLocalSubtitleFile() (LocalSubtitleSelection, error) {
@@ -90,6 +105,12 @@ func (a *App) AddExternalSubtitle(ctx context.Context, sessionID, path string, a
 	if !filepath.IsAbs(path) {
 		return PlaybackSnapshot{}, errors.New("请选择有效的字幕文件")
 	}
+	return a.addSessionSubtitle(ctx, sessionID, asSecondary, func(token string) (media.UpstreamSubtitle, string, error) {
+		return a.gateway.RegisterLocalSubtitle(token, filepath.Clean(path))
+	})
+}
+
+func (a *App) addSessionSubtitle(ctx context.Context, sessionID string, asSecondary bool, register func(string) (media.UpstreamSubtitle, string, error)) (PlaybackSnapshot, error) {
 	slot := 0
 	if asSecondary {
 		slot = 1
@@ -104,23 +125,88 @@ func (a *App) AddExternalSubtitle(ctx context.Context, sessionID, path string, a
 		a.playMu.Unlock()
 		return PlaybackSnapshot{}, mpv.ErrInactive
 	}
-	source, url, err := a.gateway.RegisterLocalSubtitle(p.reg.Token, filepath.Clean(path))
-	if err == nil {
-		sub := subtitleTrack{source: source, url: url, local: true}
-		p.subtitles[source.Index] = sub
-		err = p.reloadSubtitle(sub, slot)
-	}
-	pending := p.reload[slot]
-	if err == nil {
-		p.subtitleRevision++
-	}
 	a.playMu.Unlock()
+	source, url, err := register(p.reg.Token)
 	if err != nil {
 		return PlaybackSnapshot{}, err
 	}
+	a.playMu.Lock()
+	if a.play != p || !p.controller.Snapshot().Active {
+		a.playMu.Unlock()
+		return PlaybackSnapshot{}, errPlaybackSession
+	}
+	sub := subtitleTrack{source: source, url: url, local: true}
+	if err := p.reloadSubtitle(sub, slot); err != nil {
+		a.playMu.Unlock()
+		return PlaybackSnapshot{}, err
+	}
+	p.subtitles[source.Index] = sub
+	p.subtitleRevision++
+	pending := p.reload[slot]
+	a.playMu.Unlock()
 
-	// AddExternalSub queues a native load. Return the selected ID once libmpv exposes it.
-	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+	return a.waitForSubtitle(ctx, p, slot, pending)
+}
+
+func (a *App) selectLibrarySubtitle(ctx context.Context, sessionID, cmd string, index int) (PlaybackSnapshot, error) {
+	slot := 0
+	if cmd == "set-sub-secondary" {
+		slot = 1
+	}
+	a.playMu.Lock()
+	p, err := a.playbackByID(sessionID)
+	if err != nil {
+		a.playMu.Unlock()
+		return PlaybackSnapshot{}, err
+	}
+	sub, ok := p.subtitles[index]
+	n := p.controller.Snapshot()
+	if !n.FileLoaded || !n.Active || !ok || !p.useGatewayTrack(sub) || sub.local || sub.url == "" {
+		a.playMu.Unlock()
+		return PlaybackSnapshot{}, errors.New("字幕轨道不可用")
+	}
+	// A menu drawn just before libmpv registered the track may still use its
+	// deferred ID. Select the native copy without issuing another request.
+	for i := len(n.Tracks) - 1; i >= 0; i-- {
+		track := n.Tracks[i]
+		if loaded, ok := gatewayTrackIndex(track); ok && loaded == index {
+			err := a.selectTrack(p, n, cmd, track.ID)
+			snapshot := p.snapshot(p.controller.Snapshot())
+			a.playMu.Unlock()
+			return snapshot, err
+		}
+	}
+	prefix := gatewayTrackTag + strconv.Itoa(index) + "/"
+	if !strings.HasPrefix(p.reload[slot], prefix) {
+		if err := p.reloadSubtitle(sub, slot); err != nil {
+			a.playMu.Unlock()
+			return PlaybackSnapshot{}, err
+		}
+		p.subtitleRevision++
+	}
+	pending := p.reload[slot]
+	a.playMu.Unlock()
+	snapshot, err := a.waitForSubtitle(ctx, p, slot, pending)
+	if err == nil {
+		a.playMu.Lock()
+		if a.play == p {
+			current := p.controller.Snapshot()
+			id, remembered := current.PrimarySubID, &p.memory.SubtitleIndex
+			if slot == 1 {
+				id, remembered = current.SecondarySubID, &p.memory.SecondarySubIndex
+			}
+			if p.streamIndex(current, "sub", id) == index {
+				a.rememberTrack(p, remembered, index)
+			}
+		}
+		a.playMu.Unlock()
+	}
+	return snapshot, err
+}
+
+// AddExternalSub queues a native load. Return only after the requested subtitle is selected.
+func (a *App) waitForSubtitle(ctx context.Context, p *playback, slot int, pending string) (PlaybackSnapshot, error) {
+	deadline, cancel := context.WithTimeout(ctx, 22*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
@@ -128,15 +214,25 @@ func (a *App) AddExternalSubtitle(ctx context.Context, sessionID, path string, a
 		a.playMu.Lock()
 		n := p.controller.Snapshot()
 		current := a.play == p && n.Active
-		done := p.reload[slot] != pending
-		snapshot := p.snapshot(n)
-		a.playMu.Unlock()
 		if !current {
+			a.playMu.Unlock()
 			return PlaybackSnapshot{}, errPlaybackSession
 		}
-		if done {
-			return snapshot, nil
+		if p.reload[slot] != pending {
+			id := n.PrimarySubID
+			if slot == 1 {
+				id = n.SecondarySubID
+			}
+			track := p.track(n, "sub", id)
+			if track != nil && track.Title == pending {
+				snapshot := p.snapshot(n)
+				a.playMu.Unlock()
+				return snapshot, nil
+			}
+			a.playMu.Unlock()
+			return PlaybackSnapshot{}, errors.New("字幕选择已更改")
 		}
+		a.playMu.Unlock()
 		select {
 		case <-deadline.Done():
 			a.playMu.Lock()
@@ -147,7 +243,7 @@ func (a *App) AddExternalSubtitle(ctx context.Context, sessionID, path string, a
 			if ctx.Err() != nil {
 				return PlaybackSnapshot{}, ctx.Err()
 			}
-			return PlaybackSnapshot{}, errors.New("libmpv 未能加载本地字幕")
+			return PlaybackSnapshot{}, errors.New("libmpv 未能加载字幕")
 		case <-ticker.C:
 		}
 	}
@@ -327,7 +423,7 @@ func (a *App) readSubtitle(ctx context.Context, p *playback, sub subtitleTrack) 
 	if err != nil {
 		return "", errors.New("无法读取字幕时间轴")
 	}
-	return media.DecodeSubtitleText(raw)
+	return media.DecodeSubtitleText(raw, sub.source.Language, sub.source.Title)
 }
 
 func (a *App) undoSubtitleSync(p *playback) error {

@@ -3,12 +3,57 @@ package danmaku
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"sync/atomic"
 	"testing"
 
 	"emby/internal/netx"
 )
+
+func TestConfiguredSourceRootAndDenial(t *testing.T) {
+	var calls atomic.Int32
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/token/api/v2/search/episodes" {
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+		if r.Header.Get("X-AppId") != "" {
+			t.Error("official credentials sent to custom source")
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, `{"animes":[{"animeTitle":"A","episodes":[{"episodeId":"7","episodeTitle":"第1集"}]}]}`)
+	}))
+	defer server.Close()
+	c := NewClient(nil)
+	rows, err := c.Search(t.Context(), server.URL+"/token", "A", "1")
+	if err != nil || len(rows) != 1 || calls.Load() != 1 {
+		t.Fatalf("search %+v %v, calls=%d", rows, err, calls.Load())
+	}
+	status = http.StatusForbidden
+	if _, err := c.Search(t.Context(), server.URL+"/token/api/v2/", "A", "1"); err == nil || calls.Load() != 2 {
+		t.Fatalf("denied search %v, calls=%d", err, calls.Load())
+	}
+	if matchesEpisode("第11集", "1") || !matchesEpisode("S01E01 试播", "1") {
+		t.Fatal("episode number conflated")
+	}
+}
+
+// Optional end-to-end smoke against an explicitly selected compatible provider.
+func TestLiveDanmakuSource(t *testing.T) {
+	base, id := os.Getenv("EMBY_TEST_DANMAKU_SOURCE"), os.Getenv("EMBY_TEST_DANMAKU_EPISODE")
+	if base == "" || id == "" {
+		t.Skip("requires an explicit provider and episode")
+	}
+	comments, err := NewClient(nil).LoadComments(t.Context(), base, id, "off", "")
+	if err != nil || len(comments) == 0 {
+		t.Fatalf("received %d comments: %v", len(comments), err)
+	}
+	t.Logf("decoded %d comments", len(comments))
+}
 
 func TestSearchThreeWayRecallAndLoadFilteredComments(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -60,7 +60,7 @@ type Server struct {
 // Start binds an ephemeral loopback port and begins serving registered sessions.
 func Start(netMgr *netx.Manager) (*Server, error) {
 	if netMgr == nil {
-		netMgr = netx.NewManager(netx.Policy{Enable302Cache: true, TurboEnabled: true})
+		netMgr = netx.NewManager(netx.Policy{})
 	}
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
@@ -217,7 +217,15 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, sess *activ
 		var rerr error
 		resolved, rerr = s.netMgr.Redirects().Resolve(r.Context(), client, sess.plan.UpstreamURL, initialHeaders)
 		if rerr != nil {
-			resolved = netx.ResolvedTarget{FinalURL: sess.plan.UpstreamURL, ContentLength: -1}
+			http.Error(w, "upstream unavailable", http.StatusBadGateway)
+			return
+		}
+		if resolved.StatusCode < 200 || resolved.StatusCode >= 300 {
+			if resolved.RetryAfter != "" {
+				w.Header().Set("Retry-After", resolved.RetryAfter)
+			}
+			w.WriteHeader(resolved.StatusCode)
+			return
 		}
 	}
 	targetURL, _ := url.Parse(resolved.FinalURL)
@@ -226,15 +234,14 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, sess *activ
 		netx.StripSensitiveHeaders(headers)
 	}
 	headers.Set("Accept-Encoding", "identity")
+	isPlaylist := playlistPath(targetURL) || playlistContentType(resolved.ContentType)
 	rangeHeader := r.Header.Get("Range")
 	start, end, valid := parseByteRange(rangeHeader, resolved.ContentLength)
-	if r.Method == http.MethodGet && r.Header.Get("If-Range") == "" && valid &&
+	if !isPlaylist && r.Method == http.MethodGet && r.Header.Get("If-Range") == "" && valid &&
 		resolved.AcceptRanges && s.netMgr.Prefetcher().Enabled() {
 		writer := &rangeWriter{ResponseWriter: w, start: start, end: end, total: resolved.ContentLength,
 			contentType: mimeForContainer(sess.plan.Version.Container)}
-		prefetchClient := *client
-		prefetchClient.Transport = chunkTransport{base: client.Transport, session: sess}
-		err := s.netMgr.Prefetcher().StreamSessionRange(r.Context(), &prefetchClient, sess.token, resolved.FinalURL, headers, start, end, resolved.ContentLength, writer)
+		err := s.netMgr.Prefetcher().StreamSessionRange(r.Context(), client, sess.token, resolved.FinalURL, headers, start, end, resolved.ContentLength, writer)
 		if err == nil && writer.started {
 			return
 		}
@@ -253,7 +260,9 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, sess *activ
 		return
 	}
 	req.Header = headers
-	copyRequestRange(req.Header, r.Header)
+	if !isPlaylist {
+		copyRequestRange(req.Header, r.Header)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		s.netMgr.Redirects().Invalidate(sess.plan.UpstreamURL)
@@ -264,7 +273,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, sess *activ
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone {
 		s.netMgr.Redirects().Invalidate(sess.plan.UpstreamURL)
 	}
-	forwardResponse(w, r, resp, resp.Body)
+	s.serveMediaResponse(w, r, sess, targetURL, resp)
 }
 
 type rangeWriter struct {
@@ -348,7 +357,7 @@ func copyRequestRange(dst, src http.Header) {
 }
 
 func forwardResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, body io.Reader) {
-	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Content-Encoding", "Accept-Ranges", "ETag", "Cache-Control", "Last-Modified"} {
+	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Content-Encoding", "Accept-Ranges", "ETag", "Cache-Control", "Last-Modified", "Retry-After"} {
 		if values := resp.Header.Values(key); len(values) > 0 {
 			w.Header()[key] = slices.Clone(values)
 		}

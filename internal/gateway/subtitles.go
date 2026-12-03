@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"emby/internal/media"
 	"emby/internal/netx"
@@ -75,7 +76,7 @@ func (s *Server) RegisterLocalSubtitle(token, path string) (media.UpstreamSubtit
 		return media.UpstreamSubtitle{}, "", errors.New("playback session ended")
 	}
 	format := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
-	if format != "ass" && format != "srt" && format != "vtt" {
+	if !textSubtitle(format) {
 		return media.UpstreamSubtitle{}, "", errors.New("unsupported local subtitle extension")
 	}
 	info, err := os.Stat(path)
@@ -98,6 +99,26 @@ func (s *Server) RegisterLocalSubtitle(token, path string) (media.UpstreamSubtit
 	if err != nil {
 		return media.UpstreamSubtitle{}, "", err
 	}
+	return s.registerSessionSubtitle(sess, filepath.Base(path), format, "", data)
+}
+
+// RegisterProviderSubtitle keeps a selected provider's text in memory for this session.
+func (s *Server) RegisterProviderSubtitle(token string, option media.RemoteSubtitleOption, data []byte) (media.UpstreamSubtitle, string, error) {
+	sess, ok := s.getSession(token)
+	if !ok || !textSubtitle(option.Format) || len(data) == 0 || len(data) > maxSubtitleBytes {
+		return media.UpstreamSubtitle{}, "", errors.New("无效的在线字幕")
+	}
+	text, err := media.DecodeSubtitleText(data, option.Language, option.Title)
+	if err != nil {
+		return media.UpstreamSubtitle{}, "", err
+	}
+	if _, err := subsync.Parse(text, option.Format); err != nil {
+		return media.UpstreamSubtitle{}, "", errors.New("在线字幕缺少有效时间轴")
+	}
+	return s.registerSessionSubtitle(sess, option.Title, option.Format, option.Language, []byte(text))
+}
+
+func (s *Server) registerSessionSubtitle(sess *activeSession, title, format, language string, data []byte) (media.UpstreamSubtitle, string, error) {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	if sess.ctx.Err() != nil {
@@ -116,11 +137,11 @@ func (s *Server) RegisterLocalSubtitle(token, path string) (media.UpstreamSubtit
 	for id := range sess.localTracks {
 		index = max(index, id+1)
 	}
-	track := media.UpstreamSubtitle{Index: index, Title: filepath.Base(path), Format: format, External: true}
+	track := media.UpstreamSubtitle{Index: index, Title: title, Format: format, Language: language, External: true}
 	sess.localTracks[index] = track
 	sess.rawCache[index] = data
 	sess.localBytes += len(data)
-	return track, s.rawSubtitleURL(token, index), nil
+	return track, s.rawSubtitleURL(sess.token, index), nil
 }
 
 // SubtitleRaw returns source bytes for alignment, independent of the served timing and script conversion.
@@ -268,10 +289,10 @@ func (s *Server) renderSubtitle(ctx context.Context, sess *activeSession, track 
 	sess.mu.Unlock()
 	convert := conversion == "s2t" || conversion == "t2s"
 	rewrite := ok && (timing.offset != 0 || timing.scale != 1)
-	if !convert && !rewrite {
+	if !convert && !rewrite && utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
 		return data, nil
 	}
-	text, err := media.DecodeSubtitleText(data)
+	text, err := media.DecodeSubtitleText(data, track.Language, track.Title)
 	if err != nil {
 		return nil, err
 	}

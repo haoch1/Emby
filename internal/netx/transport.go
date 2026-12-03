@@ -4,12 +4,15 @@ package netx
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattn/go-ieproxy"
 )
 
 // DefaultUserAgent identifies outbound HTTP requests cleanly without Go-http-client fingerprints.
@@ -63,14 +66,16 @@ func (t userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 // Manager owns hot-swappable HTTP clients, 302 redirect cache, and range prefetcher.
 type Manager struct {
-	mu             sync.RWMutex
-	policy         Policy
-	transport      *http.Transport
-	apiClient      *http.Client
-	mediaClient    *http.Client
-	externalClient *http.Client
-	redirects      *RedirectCache
-	prefetch       *RangePrefetcher
+	cooldowns         cooldowns
+	mu                sync.RWMutex
+	policy            Policy
+	transport         *http.Transport
+	externalTransport *http.Transport
+	apiClient         *http.Client
+	mediaClient       *http.Client
+	externalClient    *http.Client
+	redirects         *RedirectCache
+	prefetch          *RangePrefetcher
 }
 
 // NewManager initializes a Manager with the provided policy.
@@ -87,10 +92,16 @@ func NewManager(p Policy) *Manager {
 func (m *Manager) Apply(raw Policy) {
 	p := raw.Normalize()
 	tr := buildTransport(p)
-	wrapped := userAgentTransport{base: tr}
+	wrapped := cooldownTransport{base: userAgentTransport{base: tr}, state: &m.cooldowns}
+	externalTr := tr
+	if p.IgnoreTLS {
+		publicPolicy := p
+		publicPolicy.IgnoreTLS = false
+		externalTr = buildTransport(publicPolicy)
+	}
 
 	api := &http.Client{
-		Transport:     wrapped,
+		Transport:     cooldownTransport{base: userAgentTransport{base: tr}, state: &m.cooldowns, authAPI: true},
 		Timeout:       25 * time.Second,
 		CheckRedirect: sameOriginRedirect,
 	}
@@ -100,13 +111,16 @@ func (m *Manager) Apply(raw Policy) {
 		CheckRedirect: stripCrossOriginRedirect,
 	}
 	ext := &http.Client{
-		Transport:     wrapped,
+		Transport:     cooldownTransport{base: userAgentTransport{base: externalTr}, state: &m.cooldowns},
 		Timeout:       25 * time.Second,
 		CheckRedirect: stripCrossOriginRedirect,
 	}
 
 	m.mu.Lock()
+	previous := m.policy
 	oldTr := m.transport
+	oldExternal := m.externalTransport
+	m.externalTransport = externalTr
 	m.policy = p
 	m.transport = tr
 	m.apiClient = api
@@ -114,11 +128,18 @@ func (m *Manager) Apply(raw Policy) {
 	m.externalClient = ext
 	m.mu.Unlock()
 
+	if oldTr != nil && (previous.ProxyMode != p.ProxyMode || previous.ProxyURL != p.ProxyURL || previous.IgnoreTLS != p.IgnoreTLS) {
+		m.redirects.Clear()
+		m.prefetch.Clear()
+	}
 	m.redirects.SetEnabled(p.Enable302Cache)
 	m.prefetch.Configure(p.TurboEnabled, p.TurboConcurrency)
 
 	if oldTr != nil && oldTr != tr {
 		oldTr.CloseIdleConnections()
+	}
+	if oldExternal != nil && oldExternal != oldTr {
+		oldExternal.CloseIdleConnections()
 	}
 }
 
@@ -160,9 +181,13 @@ func (m *Manager) Prefetcher() *RangePrefetcher { return m.prefetch }
 func (m *Manager) CloseIdle() {
 	m.mu.RLock()
 	tr := m.transport
+	ext := m.externalTransport
 	m.mu.RUnlock()
 	if tr != nil {
 		tr.CloseIdleConnections()
+	}
+	if ext != nil && ext != tr {
+		ext.CloseIdleConnections()
 	}
 }
 
@@ -178,9 +203,26 @@ func buildTransport(p Policy) *http.Transport {
 	case "custom":
 		if u, err := url.Parse(p.ProxyURL); err == nil && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "socks5" || u.Scheme == "socks5h") && u.Host != "" {
 			proxyFn = http.ProxyURL(u)
+		} else {
+			proxyFn = func(*http.Request) (*url.URL, error) {
+				return nil, errors.New("自定义代理地址无效，请检查网络设置")
+			}
 		}
 	default:
-		proxyFn = http.ProxyFromEnvironment
+		systemProxy := ieproxy.GetProxyFunc()
+		proxyFn = func(req *http.Request) (*url.URL, error) {
+			host := req.URL.Hostname()
+			if strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback() {
+				return nil, nil
+			}
+			proxy, err := systemProxy(req)
+			if proxy != nil && proxy.Scheme == "" {
+				copyURL := *proxy
+				copyURL.Scheme = "http"
+				return &copyURL, err
+			}
+			return proxy, err
+		}
 	}
 
 	return &http.Transport{
@@ -258,7 +300,7 @@ func CloneSameOriginHeaders(src http.Header, initial, current *url.URL) http.Hea
 func isSensitiveHeader(name string) bool {
 	switch strings.ToLower(http.CanonicalHeaderKey(name)) {
 	case "x-emby-token", "x-emby-authorization", "x-mediabrowser-token", "x-jellyfin-token", "x-api-key",
-		"authorization", "proxy-authorization", "cookie", "referer":
+		"x-appid", "x-timestamp", "x-signature", "authorization", "proxy-authorization", "cookie", "referer":
 		return true
 	default:
 		return false

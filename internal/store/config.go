@@ -38,6 +38,7 @@ type ServerLine struct {
 }
 
 type ServerProfile struct {
+	APIPrefix       *string      `json:"apiPrefix,omitempty"`
 	ID              string       `json:"id"`
 	Name            string       `json:"name"`
 	Address         string       `json:"address"`
@@ -85,6 +86,8 @@ type configData struct {
 }
 
 type ActiveEndpoint struct {
+	APIPrefix      *string
+	BackupLine     bool
 	ServerType     string
 	ServerID       string
 	ServerName     string
@@ -312,7 +315,7 @@ func (s *ConfigStore) ResolveLineEndpoint(serverID, lineID string) (ActiveEndpoi
 	if lineID == "" {
 		lineID = entry.ActiveLineID
 	}
-	ep := ActiveEndpoint{ServerType: entry.ServerType, ServerID: entry.ID, ServerName: entry.Name,
+	ep := ActiveEndpoint{APIPrefix: entry.APIPrefix, ServerType: entry.ServerType, ServerID: entry.ID, ServerName: entry.Name,
 		RemoteServerID: entry.RemoteServerID, Address: entry.Address, Username: entry.Username, UserID: entry.UserID}
 	token := entry.TokenEnc
 	if lineID != "" {
@@ -320,6 +323,7 @@ func (s *ConfigStore) ResolveLineEndpoint(serverID, lineID string) (ActiveEndpoi
 		if !ok {
 			return ActiveEndpoint{}, errors.New("线路不存在")
 		}
+		ep.BackupLine = !line.Primary
 		ep.LineID, ep.LineName, ep.Address = line.ID, line.Name, line.Address
 		if enc := entry.LineTokens[lineID]; len(enc) > 0 {
 			token = enc
@@ -563,6 +567,8 @@ func (s *ConfigStore) SaveServerLine(serverID string, line ServerLine, token str
 				entry.LineTokens = map[string][]byte{}
 			}
 			entry.LineTokens[line.ID] = enc
+		} else if index >= 0 && entry.Lines[index].Address != address {
+			delete(entry.LineTokens, line.ID)
 		}
 		if index < 0 {
 			entry.Lines = append(entry.Lines, line)

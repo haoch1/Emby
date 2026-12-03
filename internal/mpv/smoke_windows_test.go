@@ -7,13 +7,20 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
+	"emby/internal/gateway"
+	"emby/internal/media"
+	"emby/internal/netx"
 	"golang.org/x/sys/windows"
 )
 
@@ -136,13 +143,66 @@ func TestNativeVideoFirstFrame(t *testing.T) {
 	if closeErr := out.Close(); err != nil || closeErr != nil {
 		t.Fatalf("write video fixture: %v %v", err, closeErr)
 	}
-	if err := c.Open(OpenRequest{WID: host, URL: file, HWDec: "no", Paused: true}); err != nil {
+	var streamRequests, subtitleRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/System/Info/Public":
+			_, _ = io.WriteString(w, `{"ServerName":"Test","Id":"fixture"}`)
+		case "/Users/viewer/Items/movie":
+			_, _ = io.WriteString(w, `{"Id":"movie","Name":"Fixture","Type":"Movie"}`)
+		case "/Items/movie/PlaybackInfo":
+			_, _ = io.WriteString(w, `{"MediaSources":[{"Id":"source","SupportsDirectPlay":true,"MediaStreams":[{"Index":2,"Type":"Subtitle","Codec":"srt","IsExternal":true,"DeliveryUrl":"/captions/primary.srt"}]}],"PlaySessionId":"session"}`)
+		case "/captions/primary.srt":
+			subtitleRequests.Add(1)
+			if r.Header.Get("X-Emby-Token") != "test" {
+				t.Error("subtitle request lost its credentials")
+			}
+			_, _ = io.WriteString(w, "1\n00:00:00,050 --> 00:00:01,900\n字幕测试\n")
+		case "/Videos/movie/stream":
+			streamRequests.Add(1)
+			if r.Header.Get("X-Emby-Token") != "test" || r.URL.Query().Get("PlaySessionId") != "session" || r.URL.Query().Get("MediaSourceId") != "source" {
+				t.Error("stream request lost its credentials or negotiated session")
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			http.ServeFile(w, r, file)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	manager := netx.NewManager(netx.Policy{ProxyMode: "direct"})
+	ep := media.Endpoint{Address: server.URL, ServerID: "fixture", UserID: "viewer", AccessToken: "test"}
+	plan, err := media.NewClient(manager).PlanPlayback(t.Context(), ep, "movie", media.PlaybackOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := gateway.Start(manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	reg := gw.Register(plan, "off")
+	if err := c.Open(OpenRequest{WID: host, URL: reg.StreamURL, HWDec: "no", Paused: true}); err != nil {
 		t.Fatal(err)
 	}
 	s := waitSnapshot(t, c, func(s Snapshot) bool { return s.FirstFrameReady || s.Ended })
-	if s.Ended || s.VideoOutput == "" || s.Telemetry.Width != 32 || s.Telemetry.Height != 24 {
+	if s.Ended || streamRequests.Load() == 0 || s.VideoOutput == "" || s.Telemetry.Width != 32 || s.Telemetry.Height != 24 {
 		t.Fatalf("official DLL did not present a frame: %+v", s)
 	}
+	if subtitleRequests.Load() != 0 {
+		t.Fatal("unused subtitle fetched before selection")
+	}
+	if err := c.AddExternalSub(ExternalSub{URL: reg.RawSubtitleURLs[2], Title: "Fixture caption", Language: "chi", Select: true}); err != nil {
+		t.Fatal(err)
+	}
+	s = waitSnapshot(t, c, func(s Snapshot) bool { return s.PrimarySubID > 0 || s.Ended })
+	for _, track := range s.Tracks {
+		if track.ID == s.PrimarySubID && track.Type == "sub" && track.External && track.Title == "Fixture caption" && subtitleRequests.Load() == 1 {
+			return
+		}
+	}
+	t.Fatalf("native subtitle was not selected: %+v, requests %d", s.Tracks, subtitleRequests.Load())
 }
 
 func nativeTestVideoWindow(t *testing.T) uintptr {

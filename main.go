@@ -293,7 +293,7 @@ func (a *App) SetNativeVideoBounds(x, y, width, height int, visible bool, seq in
 
 func (d *desktopWindow) pickSubtitle() (string, error) {
 	return d.app.Dialog.OpenFile().AttachToWindow(d.window).SetTitle("选择字幕文件").
-		CanChooseFiles(true).AddFilter("字幕文件", "*.srt;*.ass;*.vtt").PromptForSingleSelection()
+		CanChooseFiles(true).AddFilter("字幕文件", "*.srt;*.ass;*.ssa;*.vtt").PromptForSingleSelection()
 }
 
 func (d *desktopWindow) state() WindowState {

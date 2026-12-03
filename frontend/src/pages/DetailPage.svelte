@@ -31,17 +31,22 @@
 
   let item = $derived(detail?.item ?? preview);
   let series = $derived(item.type === 'Series');
-  let target = $derived(series ? episodes.find(e => e.id === epId) : item);
-  let sources = $derived((series ? episodeDetail : detail)?.mediaSources ?? []);
+  let season = $derived(item.type === 'Season');
+  let episodic = $derived(series || season);
+  let target = $derived(episodic ? episodes.find(e => e.id === epId) : item);
+  let sources = $derived((episodic ? episodeDetail : detail)?.mediaSources ?? []);
+  let episodePeople = $derived((episodeDetail?.people ?? []).filter(p =>
+    !(detail?.people ?? []).some(regular => (regular.id && p.id ? regular.id === p.id : regular.name === p.name) && regular.type === p.type && regular.role === p.role)));
   let source = $derived(sources.find(s => s.id === sourceId) ?? sources[0]);
   let image = $derived(item.backdropImageUrl || item.thumbImageUrl || item.primaryImageUrl);
-  let playable = $derived(!!target && !playerStore.isStarting && !episodeLoading && (!series || !!episodeDetail));
+  let playable = $derived(!!target && !playerStore.isStarting && !episodeLoading && (!episodic || !!episodeDetail)
+    && ['Episode', 'Movie', 'Video', 'Trailer', 'MusicVideo'].includes(target.type));
   let audioTracks = $derived((source?.mediaStreams ?? []).filter(s => s.type.toLowerCase() === 'audio'));
   let subTracks = $derived((source?.mediaStreams ?? []).filter(s => s.type.toLowerCase() === 'subtitle'));
   let specLine = $derived([
     durationLabel(target?.runtimeTicks || item.runtimeTicks), formatDateCN(item.premiereDate, item.year),
     [source?.resolutionLabel || item.resolutionLabel, source?.hdrLabel || item.hdrLabel].filter(Boolean).join(' '),
-    (source?.frameRate || item.frameRate) ? (source?.frameRate || item.frameRate) + ' FPS' : '',
+    (source?.fps || item.frameRate) ? (source?.fps || item.frameRate) + ' FPS' : '',
     (source?.sizeBytes || item.fileSizeBytes) ? formatBytes(source?.sizeBytes || item.fileSizeBytes) : '',
   ].filter(Boolean).join(' · '));
   let specs = $derived([
@@ -60,19 +65,19 @@
     void appStore.dataRevision;
     let current = true;
     failure = '';
-    emby.getItemDetail(id).then(async result => {
-      const seasons = result.item.type === 'Series' && !result.seasons?.length ? await emby.getSeasons(id) : result.seasons;
+    emby.getItemDetail(id).then(result => {
       if (!current) return;
-      detail = { ...result, seasons: seasons ?? [] };
-      if (seasons?.length && !seasons.some(s => s.id === seasonId)) seasonId = seasons[0].id;
+      detail = result;
+      if (result.item.type === 'Season') seasonId = result.item.id;
+      else if (!result.seasons?.some(s => s.id === seasonId)) seasonId = result.seasons?.[0]?.id ?? '';
     }).catch(err => { if (current) failure = errorMessage(err); });
     return () => { current = false; };
   });
 
   $effect(() => {
-    const id = seasonId, seriesId = preview.id;
+    const id = seasonId, seriesId = series ? preview.id : item.seriesId;
     void reload;
-    if (!id) return;
+    if (!id || !seriesId) return;
     let current = true;
     episodes = []; epId = ''; episodeError = ''; episodeLoading = true;
     emby.getEpisodes(seriesId, id).then(rows => {
@@ -89,7 +94,7 @@
     void reload;
     let current = true;
     episodeDetail = null; sourceId = ''; audio = undefined; sub = undefined;
-    if (id) emby.getItemDetail(id).then(d => { if (current) episodeDetail = d; })
+    if (id) emby.getEpisodeDetail(id).then(d => { if (current) episodeDetail = d; })
       .catch(err => { if (current) episodeError = errorMessage(err); });
     return () => { current = false; };
   });
@@ -103,8 +108,8 @@
     sheetOpen = true;
   }
   $effect(() => {
-    const person = selectedPerson;
-    if (!sheetOpen || !person) return;
+    const person = sheetOpen ? selectedPerson : (item.type === 'Person' ? item : null);
+    if (!person?.id) return;
     void worksRetry;
     let current = true;
     works = [];
@@ -143,7 +148,7 @@
         detail.item.isFavorite = await emby.toggleFavorite(id, !detail.item.isFavorite);
         heartChanges++;
       }
-      else { await emby.resetProgress(id); detail.item.positionTicks = 0; detail.item.played = false; }
+      else { await emby.resetProgress(id); detail.item.positionTicks = 0; }
       void appStore.refresh();
     } catch (err) { actionError = errorMessage(err); }
     finally { busy = false; }
@@ -206,7 +211,7 @@
           {:else}
             <h1>{item.name}</h1>
           {/if}
-          <div class="action-row">
+          {#if item.type !== 'Person'}<div class="action-row">
             <button
               type="button"
               class="hero-circle-btn"
@@ -269,9 +274,9 @@
                       {#if selected === undefined}<Icon name="check" size={13} strokeWidth={2.2} />{/if}
                     </button>
                     {#if !isAudio}
-                      <button class="popover-item" class:selected={sub === -1} onclick={() => chooseTrack(false, -1)}>
+                      <button class="popover-item" class:selected={sub === -2} onclick={() => chooseTrack(false, -2)}>
                         <span>关闭字幕</span>
-                        {#if sub === -1}<Icon name="check" size={13} strokeWidth={2.2} />{/if}
+                        {#if sub === -2}<Icon name="check" size={13} strokeWidth={2.2} />{/if}
                       </button>
                     {/if}
                     {#each (isAudio ? audioTracks : subTracks) as stream (stream.index)}
@@ -291,7 +296,7 @@
           <button type="button" class="play" disabled={!playable} onclick={() => play()}>
             <Icon name="play" size={14} filled />
             <span>{target?.positionTicks && !target.played ? '继续播放 ' + clockTime(target.positionTicks / 10000000) : '立即播放'}</span>
-          </button>
+          </button>{/if}
         </div>
 
         <div class="description">
@@ -315,24 +320,24 @@
     </section>
 
     <div class="content">
-      {#if failure || actionError || episodeError}
+      {#if failure || actionError || episodeError || detail?.seasonsError}
         <div class="error-banner" role="alert">
-          <span>{failure || actionError || episodeError}</span>
+          <span>{failure || actionError || episodeError || ('无法读取季列表：' + detail?.seasonsError)}</span>
           <button onclick={() => { actionError = ''; episodeError = ''; reload++; }}>重试</button>
         </div>
       {/if}
 
-      {#if series && detail?.seasons?.length}
+      {#if (series && detail?.seasons?.length) || season}
         <section class="episodes">
           <div class="section-head">
             <h2>选集</h2>
-            <SelectMenu
+            {#if series && detail}<SelectMenu
               width="120px"
               ariaLabel="选择季"
               options={detail.seasons.map(s => ({ value: s.id, label: s.name }))}
               value={seasonId}
               onchange={v => (seasonId = v)}
-            />
+            />{/if}
           </div>
           <div class="episode-list donby-scroll-x">
             {#each episodes as ep (ep.id)}
@@ -365,8 +370,26 @@
           {#each detail.people as person}<CastCard {person} onclick={openPerson} />{/each}
         </MediaShelf>
       {/if}
+      {#if episodePeople.length}
+        <MediaShelf title="本集演职人员" gap={15}>
+          {#each episodePeople as person}<CastCard {person} onclick={openPerson} />{/each}
+        </MediaShelf>
+      {/if}
+      {#if detail?.peopleError}
+        <div class="error-banner" role="status">演职人员资料读取不完整：{detail.peopleError}<button onclick={() => reload++}>重试</button></div>
+      {:else if detail && !detail.people.length && !episodePeople.length && ['Movie', 'Series', 'Season', 'Episode'].includes(item.type)}
+        <section><h2>演职人员</h2><p class="status">服务器暂无演职人员资料</p></section>
+      {/if}
 
-      {#if detail}
+      {#if item.type === 'Person'}
+        <section>
+          <h2>相关作品</h2>
+          {#if worksBusy}<p class="status">正在读取作品…</p>
+          {:else if worksError}<div class="error-banner" role="alert">{worksError}<button onclick={() => worksRetry++}>重试</button></div>
+          {:else if works.length}<div class="works-grid">{#each works as work (work.id)}<PosterCard item={work} fluid onOpen={openWork}/>{/each}</div>
+          {:else}<p class="status">此服务器暂无相关作品</p>{/if}
+        </section>
+      {:else if detail}
         <section>
           <h2>媒体信息</h2>
           <dl class="specs">

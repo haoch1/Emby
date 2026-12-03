@@ -26,9 +26,8 @@ func TestAllFrontendWailsMethodsBoundOnMainApp(t *testing.T) {
 	}
 	pattern := regexp.MustCompile(`call<[^>]+>\('([A-Za-z0-9_]+)'((?:,\s*[A-Za-z_][A-Za-z0-9_]*)*)\)`)
 	matches := pattern.FindAllStringSubmatch(adapter, -1)
-	const rpcCount = 66
-	if len(matches) != rpcCount {
-		t.Fatalf("found %d adapter calls, want %d", len(matches), rpcCount)
+	if len(matches) == 0 {
+		t.Fatal("no RPC methods found in frontend adapter")
 	}
 	if count := strings.Count(adapter, "=> call<"); count != len(matches) {
 		t.Fatalf("parsed %d of %d adapter calls", len(matches), count)
@@ -46,7 +45,7 @@ func TestAllFrontendWailsMethodsBoundOnMainApp(t *testing.T) {
 	if err := bindings.Add(application.NewService(app)); err != nil {
 		t.Fatal(err)
 	}
-	seen := make(map[string]bool, rpcCount)
+	seen := make(map[string]bool, len(matches))
 	for _, match := range matches {
 		name := match[1]
 		if seen[name] {

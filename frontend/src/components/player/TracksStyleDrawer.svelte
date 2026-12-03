@@ -66,7 +66,7 @@
     </section>
   {/each}
 {:else if tab === 'online'}
-  <RemoteSubtitleSearch sessionId={session.sessionId} itemId={session.itemId} {onImported} />
+  <RemoteSubtitleSearch sessionId={session.sessionId} {onImported} />
 {:else}
   <section><h3>自动对齐</h3>
     <div class="actions"><button disabled={alignment.busy || snap.primarySubId <= 0 || snap.secondarySubId <= 0}
@@ -75,6 +75,7 @@
         onclick={() => onAlign('audio')}>人声 VAD 对齐</button>
       {#if alignment.undo}<button disabled={alignment.busy} onclick={() => onAlign('undo')}>撤销</button>{/if}
     </div>
+    <small class="detail">人声对齐会通过 FFmpeg 额外读取当前片源中最多两分钟的音频。</small>
     {#if alignment.busy || alignment.summary}<output class="detail">{alignment.busy ? '正在分析时间轴…' : alignment.summary}</output>{/if}
   </section>
   <section><h3>字幕延迟</h3>

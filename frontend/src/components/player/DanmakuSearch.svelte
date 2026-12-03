@@ -15,7 +15,7 @@
     const term = query.trim() || title;
     busy = true; results = []; message = '';
     try {
-      const found = await emby.searchDanmaku(term);
+      const found = await emby.searchDanmaku(term, source);
       if (generation !== request) return;
       results = found ?? [];
       if (!results.length) message = '没有找到匹配的剧集';
@@ -24,7 +24,7 @@
     } finally { if (generation === request) busy = false; }
   }
   async function load(id: number, sourceId: string) {
-    try { await playerStore.loadDanmaku(id, source || sourceId); onLoaded(); }
+    try { await playerStore.loadDanmaku(id, sourceId); onLoaded(); }
     catch (err) { message = errorMessage(err); }
   }
 </script>
@@ -36,7 +36,8 @@
       <button type="submit" disabled={busy}>{busy ? '搜索中…' : '搜索'}</button></div>
     {#if playerStore.danmakuSources.length}
       <DarkGlassControls kind="select" label="弹幕源" value={source}
-        options={[['','自动'], ...playerStore.danmakuSources.map(row => [row.id, row.name] as const)]} onSelect={value => source = value} />
+        options={[['','所有弹幕源'], ...playerStore.danmakuSources.map(row => [row.id, row.name] as const)]}
+        onSelect={value => { ++request; source = value; busy = false; results = []; message = ''; }} />
     {/if}
     {#each results as match}
       <button class="choice" type="button" disabled={playerStore.danmakuBusy} onclick={() => load(match.episodeId, match.sourceId)}>

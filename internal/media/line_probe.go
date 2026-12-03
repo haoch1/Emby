@@ -10,7 +10,7 @@ func (c *Client) TestServerLine(ctx context.Context, ep Endpoint, lineID string)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	result := ServerLineTest{ID: lineID}
-	rtt, err := c.Ping(ctx, ep.Address, ep.AccessToken)
+	rtt, err := c.Ping(ctx, ep.Address)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()

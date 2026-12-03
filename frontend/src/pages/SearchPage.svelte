@@ -29,10 +29,12 @@
   let retry = $state(0);
   let input: HTMLInputElement;
   let scopes = $derived([
-    { value: '', label: '全部服务器' },
+    { value: '', label: '当前服务器' },
+    { value: 'all', label: '全部服务器' },
     ...appStore.servers.map((s) => ({ value: s.id, label: s.name })),
   ]);
   let effectiveScope = $derived(scopes.some((s) => s.value === scope) ? scope : '');
+  let searchingPeople = $derived(filter === 'person');
   let person = $derived(selectedPerson?.query === term ? selectedPerson.item : null);
   let works = $state<MediaItem[]>([]);
   let worksBusy = $state(false);
@@ -65,6 +67,7 @@
   $effect(() => {
     const q = term;
     const serverId = effectiveScope;
+    const lookup = searchingPeople ? emby.searchPeople : emby.searchMedia;
     appStore.dataRevision;
     retry;
     let current = true;
@@ -74,7 +77,7 @@
     if (!q) return;
     const timer = setTimeout(async () => {
       try {
-        const response = await emby.searchMedia(q, serverId, 100);
+        const response = await lookup(q, serverId, 100);
         if (current) groups = response ?? [];
       } catch (err) {
         if (current) error = errorMessage(err);

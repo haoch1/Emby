@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,22 +30,25 @@ func (c *Client) GetHomeData(ctx context.Context, ep Endpoint, profile store.Ser
 		hidden[id] = true
 	}
 	result := HomeData{Server: profile, HeroItems: []MediaItem{}, Libraries: []LibraryView{}, ContinueWatching: []MediaItem{}, LatestShelves: []HomeShelf{}}
+	for _, library := range libraries {
+		if !isLibraryHidden(hidden, ep.ServerID, library.ID) {
+			result.Libraries = append(result.Libraries, library)
+		}
+	}
 	result.ContinueWatching, err = c.GetResumeItems(ctx, ep, 24)
 	if err != nil {
-		return HomeData{}, err
+		result.ShelfError = "继续观看加载失败：" + err.Error()
+		if blocksLibraryRequests(err) || ctx.Err() != nil {
+			return result, ctx.Err()
+		}
 	}
 	seen := make(map[string]bool)
-	for _, library := range libraries {
-		if isLibraryHidden(hidden, ep.ServerID, library.ID) {
-			continue
-		}
-		result.Libraries = append(result.Libraries, library)
+	// Render every library entry but only load two preview shelves on arrival.
+	for _, library := range result.Libraries[:min(2, len(result.Libraries))] {
 		items, err := c.GetLatestItems(ctx, ep, library.ID, 20)
 		if err != nil {
-			return HomeData{}, err
-		}
-		if len(items) == 0 {
-			continue
+			result.ShelfError = library.Name + "最近添加加载失败：" + err.Error()
+			break
 		}
 		result.LatestShelves = append(result.LatestShelves, HomeShelf{LibraryID: library.ID, Title: library.Name, Items: items})
 		if prefs.ShowCarousel {
@@ -56,7 +60,7 @@ func (c *Client) GetHomeData(ctx context.Context, ep Endpoint, profile store.Ser
 			}
 		}
 	}
-	return result, nil
+	return result, ctx.Err()
 }
 
 func (c *Client) GetItemDetail(ctx context.Context, ep Endpoint, itemID string) (MediaDetail, error) {
@@ -64,12 +68,100 @@ func (c *Client) GetItemDetail(ctx context.Context, ep Endpoint, itemID string) 
 	if err != nil {
 		return MediaDetail{}, err
 	}
-	if raw.SeriesID != "" && raw.SeriesID != raw.ID && (raw.Type == "Episode" || raw.Type == "Season") &&
-		raw.ImageTags["Logo"] == "" && raw.ParentLogoImageTag == "" && raw.SeriesLogoImageTag == "" {
-		if series, err := c.getRawItem(ctx, ep, raw.SeriesID); err == nil {
-			raw.SeriesLogoImageTag = series.ImageTags["Logo"]
+	// The single-item endpoint does not define a Fields parameter. Some servers
+	// return credits only on the item query that explicitly projects People.
+	var ids []string
+	if len(raw.People) == 0 && (raw.Type == "Movie" || raw.Type == "Series" || raw.Type == "Episode" || raw.Type == "Season") {
+		ids = append(ids, itemID)
+	}
+	if raw.SeriesID != "" && raw.SeriesID != itemID && (raw.Type == "Episode" || raw.Type == "Season") {
+		ids = append(ids, raw.SeriesID)
+	}
+	var creditsErr error
+	if len(ids) > 0 {
+		var projected itemsDTO
+		q := url.Values{"Ids": {strings.Join(ids, ",")}, "Fields": {"People"}, "Limit": {strconv.Itoa(len(ids))}, "EnableImageTypes": {"Primary,Logo"}}
+		creditsErr = c.apiGet(ctx, ep, "/Users/"+url.PathEscape(ep.UserID)+"/Items", q, &projected)
+		var regular []rawPersonDTO
+		for _, item := range projected.Items {
+			switch item.ID {
+			case itemID:
+				if len(raw.People) == 0 {
+					raw.People = item.People
+				}
+			case raw.SeriesID:
+				if tag := item.ImageTags["Logo"]; tag != "" {
+					raw.SeriesLogoImageTag = tag
+				}
+				for _, person := range item.People {
+					if person.Type == "Actor" {
+						regular = append(regular, person)
+					}
+				}
+			}
+		}
+		raw.People = append(raw.People, regular...)
+	}
+	detail := c.mapDetail(ep, raw)
+	if creditsErr != nil {
+		detail.PeopleError = creditsErr.Error()
+	}
+	if blocksLibraryRequests(creditsErr) {
+		return detail, ctx.Err()
+	}
+	if raw.Type == "Series" {
+		seasons, err := c.GetSeasons(ctx, ep, itemID)
+		if err != nil {
+			detail.SeasonsError = err.Error()
+			if blocksLibraryRequests(err) {
+				return detail, ctx.Err()
+			}
+		} else {
+			detail.Seasons = seasons
 		}
 	}
+	if len(detail.Similar) == 0 && (raw.Type == "Movie" || raw.Type == "Series") {
+		if related, err := c.GetSimilarItems(ctx, ep, itemID, 16); err == nil {
+			detail.Similar = related
+		}
+	}
+	return detail, ctx.Err()
+}
+
+func blocksLibraryRequests(err error) bool {
+	var status *httpStatusError
+	return errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden || status.Status == http.StatusTooManyRequests)
+}
+
+// GetEpisodeDetail serves the track and guest-cast selectors on a series page.
+// The parent detail is already on screen, so a single episode request suffices.
+func (c *Client) GetEpisodeDetail(ctx context.Context, ep Endpoint, itemID string) (MediaDetail, error) {
+	if strings.TrimSpace(itemID) == "" || strings.Contains(itemID, ",") {
+		return MediaDetail{}, errors.New("剧集 ID 无效")
+	}
+	q := url.Values{"Ids": {itemID}, "Fields": {detailItemFields}, "Limit": {"1"}}
+	var items itemsDTO
+	err := c.apiGet(ctx, ep, "/Users/"+url.PathEscape(ep.UserID)+"/Items", q, &items)
+	if err == nil {
+		for _, item := range items.Items {
+			if item.ID == itemID {
+				return c.mapDetail(ep, item), nil
+			}
+		}
+	} else {
+		var status *httpStatusError
+		if !errors.As(err, &status) || (status.Status != http.StatusNotFound && status.Status != http.StatusMethodNotAllowed) {
+			return MediaDetail{}, err
+		}
+	}
+	raw, err := c.getRawItem(ctx, ep, itemID)
+	if err != nil {
+		return MediaDetail{}, err
+	}
+	return c.mapDetail(ep, raw), nil
+}
+
+func (c *Client) mapDetail(ep Endpoint, raw rawItemDTO) MediaDetail {
 	chapters := raw.Chapters
 	if len(chapters) == 0 && len(raw.MediaSources) > 0 {
 		chapters = raw.MediaSources[0].Chapters
@@ -85,36 +177,37 @@ func (c *Client) GetItemDetail(ctx context.Context, ep Endpoint, itemID string) 
 	if len(detail.MediaSources) == 0 && len(raw.MediaStreams) > 0 {
 		detail.MediaSources = append(detail.MediaSources, mapMediaSource(rawMediaSourceDTO{Container: raw.Container, RunTimeTicks: raw.RunTimeTicks, MediaStreams: raw.MediaStreams}))
 	}
+	seen := make(map[[3]string]bool)
 	for _, person := range raw.People {
+		if strings.TrimSpace(person.Name) == "" {
+			continue
+		}
+		key := [3]string{person.ID, person.Type, person.Role}
+		if key[0] == "" {
+			key[0] = person.Name
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		p := PersonInfo{ID: person.ID, Name: person.Name, Role: person.Role, Type: person.Type}
 		if person.PrimaryImageTag != "" && person.ID != "" {
 			p.PrimaryImageURL = artworkURL(ep.ServerID, person.ID, "primary", person.PrimaryImageTag, 320)
 		}
 		detail.People = append(detail.People, p)
 	}
-	if len(detail.Similar) == 0 {
-		if related, err := c.GetSimilarItems(ctx, ep, itemID, 16); err == nil {
-			detail.Similar = related
-		}
-	}
-	if raw.Type == "Series" {
-		seasons, err := c.GetSeasons(ctx, ep, itemID)
-		if err != nil {
-			return MediaDetail{}, err
-		}
-		detail.Seasons = seasons
-	}
-	if ctx.Err() != nil {
-		return MediaDetail{}, ctx.Err()
-	}
-	return detail, nil
+	return detail
 }
 
 func (c *Client) GetPersonItems(ctx context.Context, ep Endpoint, personID string, limit int) ([]MediaItem, error) {
+	personID = strings.TrimSpace(personID)
+	if personID == "" || strings.Contains(personID, ",") {
+		return nil, errors.New("服务器未提供有效的人员 ID")
+	}
 	if limit <= 0 {
 		limit = 40
 	}
-	q := url.Values{"Recursive": {"true"}, "PersonIds": {personID}, "Limit": {strconv.Itoa(limit)},
+	q := url.Values{"Recursive": {"true"}, "PersonIds": {personID}, "Limit": {strconv.Itoa(min(limit, 100))},
 		"Fields": {defaultItemFields}, "IncludeItemTypes": {"Movie,Series,Episode"}}
 	var dto itemsDTO
 	if err := c.apiGet(ctx, ep, "/Users/"+url.PathEscape(ep.UserID)+"/Items", q, &dto); err != nil {
@@ -196,13 +289,13 @@ func resolutionLabel(width, height int) string {
 }
 
 func hdrLabel(st rawStreamDTO) string {
-	info := strings.ToLower(st.VideoRangeType + " " + st.VideoRange + " " + st.ColorTransfer)
+	info := strings.ToLower(st.ExtendedVideoType + " " + st.ExtendedVideoSubType + " " + st.VideoRangeType + " " + st.VideoRange + " " + st.ColorTransfer)
 	switch {
 	case containsAny(info, "dovi", "dolby vision", "dolbyvision"):
 		return "Dolby Vision"
 	case containsAny(info, "hdr10+", "hdr10plus"):
 		return "HDR10+"
-	case containsAny(info, "hlg", "arib-std-b67"):
+	case containsAny(info, "hlg", "hyperloggamma", "arib-std-b67"):
 		return "HLG"
 	case containsAny(info, "hdr10", "smpte2084"):
 		return "HDR10"

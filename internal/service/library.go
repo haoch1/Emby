@@ -31,6 +31,17 @@ func (a *App) GetLibraries(ctx context.Context, serverID string) ([]media.Librar
 	return a.media.GetLibraries(ctx, ep)
 }
 
+func (a *App) GetLatestShelf(ctx context.Context, serverID, libraryID string) ([]media.MediaItem, error) {
+	if strings.TrimSpace(libraryID) == "" || serverID == "" {
+		return nil, errors.New("请选择服务器和媒体库")
+	}
+	ep, err := a.endpoint(serverID)
+	if err != nil {
+		return nil, err
+	}
+	return a.media.GetLatestItems(ctx, ep, libraryID, 20)
+}
+
 func (a *App) GetLibraryItems(ctx context.Context, query media.LibraryQuery) (media.MediaPage, error) {
 	ep, err := a.endpoint("")
 	if err != nil {
@@ -63,6 +74,14 @@ func (a *App) GetSeasons(ctx context.Context, seriesID string) ([]media.MediaIte
 	return a.media.GetSeasons(ctx, ep, seriesID)
 }
 
+func (a *App) GetEpisodeDetail(ctx context.Context, itemID string) (media.MediaDetail, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return media.MediaDetail{}, err
+	}
+	return a.media.GetEpisodeDetail(ctx, ep, itemID)
+}
+
 func (a *App) GetEpisodes(ctx context.Context, seriesID, seasonID string) ([]media.MediaItem, error) {
 	ep, err := a.endpoint("")
 	if err != nil {
@@ -88,12 +107,26 @@ func (a *App) GetPersonItems(ctx context.Context, personID string, limit int) ([
 }
 
 func (a *App) SearchMedia(ctx context.Context, query, scopeServerID string, limit int) ([]media.SearchGroup, error) {
+	return a.searchServers(ctx, query, scopeServerID, limit, a.media.Search)
+}
+
+func (a *App) SearchPeople(ctx context.Context, query, scopeServerID string, limit int) ([]media.SearchGroup, error) {
+	return a.searchServers(ctx, query, scopeServerID, limit, a.media.SearchPeople)
+}
+
+func (a *App) searchServers(ctx context.Context, query, scopeServerID string, limit int, search func(context.Context, media.Endpoint, string, int, int) (media.MediaPage, error)) ([]media.SearchGroup, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []media.SearchGroup{}, nil
 	}
 	profiles, activeID := a.store.Servers()
-	if scopeServerID != "" && scopeServerID != "all" {
+	if scopeServerID == "" {
+		if activeID == "" {
+			return []media.SearchGroup{}, nil
+		}
+		scopeServerID = activeID
+	}
+	if scopeServerID != "all" {
 		profile, ok := a.store.FindServer(scopeServerID)
 		if !ok {
 			return nil, errors.New("服务器不存在")
@@ -104,7 +137,7 @@ func (a *App) SearchMedia(ctx context.Context, query, scopeServerID string, limi
 	}
 	result := make([]media.SearchGroup, len(profiles))
 	var workers sync.WaitGroup
-	count := min(4, len(profiles))
+	count := min(2, len(profiles))
 	for worker := range count {
 		workers.Go(func() {
 			for i := worker; i < len(profiles) && ctx.Err() == nil; i += count {
@@ -115,7 +148,7 @@ func (a *App) SearchMedia(ctx context.Context, query, scopeServerID string, limi
 					result[i].Error = "服务器连接不可用"
 					continue
 				}
-				page, err := a.media.Search(ctx, ep, query, 0, min(limit, 100))
+				page, err := search(ctx, ep, query, 0, min(limit, 100))
 				if err != nil {
 					result[i].Error = "搜索此服务器失败"
 					continue

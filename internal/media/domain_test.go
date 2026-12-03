@@ -48,8 +48,8 @@ func TestDetailAndNativePlaybackExposeDomainMetadata(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Error(err)
 			}
-			if profile, exists := payload["DeviceProfile"]; exists {
-				t.Errorf("unexpected device profile: %s", profile)
+			if !strings.Contains(string(payload["DeviceProfile"]), "DirectPlayProfiles") || !strings.Contains(string(payload["DeviceProfile"]), "SubtitleProfiles") || string(payload["IsPlayback"]) != "true" {
+				t.Errorf("missing original-media negotiation: %s", payload)
 			}
 			if string(payload["EnableTranscoding"]) != "false" {
 				t.Errorf("expected EnableTranscoding=false, got %s", payload["EnableTranscoding"])
@@ -103,7 +103,10 @@ func TestServerLineMeasuresLatencyOnlyAndCancels(t *testing.T) {
 	var infoHits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/System/Info":
+		case "/System/Info/Public":
+			if r.Header.Get("X-Emby-Token") != "" {
+				t.Error("line probe sent credentials")
+			}
 			infoHits.Add(1)
 			_, _ = io.WriteString(w, `{"ServerName":"Test"}`)
 		case "/Users/user/Items", "/Videos/item/stream.mp4":

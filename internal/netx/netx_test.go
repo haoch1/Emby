@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -159,24 +160,12 @@ func TestRangePrefetcherServesChunksAndLookahead(t *testing.T) {
 	pf.chunkSize = 16384 // 16 KiB -> 4 chunks
 
 	var buf bytes.Buffer
-	err := pf.StreamRange(context.Background(), srv.Client(), srv.URL+"/file", nil, 0, 16383, int64(len(payload)), &buf)
+	err := pf.StreamRange(context.Background(), srv.Client(), srv.URL+"/file", nil, 0, 32767, int64(len(payload)), &buf)
 	if err != nil {
 		t.Fatalf("StreamRange failed: %v", err)
 	}
-	if !bytes.Equal(buf.Bytes(), payload[:16384]) {
-		t.Fatal("first chunk mismatch")
-	}
-
-	// Wait briefly for lookahead workers, then read chunk 1 (should hit cache).
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		pf.mu.Lock()
-		_, cached := pf.cache[chunkKey{url: srv.URL + "/file", index: 1, total: int64(len(payload))}]
-		pf.mu.Unlock()
-		if cached {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !bytes.Equal(buf.Bytes(), payload[:32768]) || requests.Load() != 2 {
+		t.Fatalf("range mismatch or unexpected lookahead (%d requests)", requests.Load())
 	}
 
 	before := requests.Load()
@@ -189,6 +178,61 @@ func TestRangePrefetcherServesChunksAndLookahead(t *testing.T) {
 		t.Fatal("second chunk mismatch")
 	}
 	if requests.Load() != before {
-		t.Logf("note: lookahead hit check had delta=%d", requests.Load()-before)
+		t.Fatalf("cached chunk was downloaded again (delta=%d)", requests.Load()-before)
+	}
+}
+
+type testRangeWriter func([]byte) (int, error)
+
+func (write testRangeWriter) Write(b []byte) (int, error) { return write(b) }
+
+func TestLookaheadHonorsRequestedBytesAndAbortedWriter(t *testing.T) {
+	lookahead, canceled := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Range") {
+		case "bytes=1-2":
+			w.Header().Set("Content-Range", "bytes 1-2/24")
+			w.WriteHeader(206)
+			_, _ = io.WriteString(w, "bc")
+		case "bytes=2-7":
+			w.Header().Set("Content-Range", "bytes 2-7/24")
+			w.WriteHeader(206)
+			_, _ = io.WriteString(w, "cdefgh")
+		case "bytes=8-9":
+			close(lookahead)
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-time.After(3 * time.Second):
+			}
+		default:
+			t.Errorf("read outside client range: %s", r.Header.Get("Range"))
+			w.WriteHeader(416)
+		}
+	}))
+	defer server.Close()
+	pf := NewRangePrefetcher(true, 2)
+	pf.chunkSize = 8
+	var data bytes.Buffer
+	if err := pf.StreamRange(t.Context(), server.Client(), server.URL, nil, 1, 2, 24, &data); err != nil || data.String() != "bc" {
+		t.Fatalf("short range %q %v", data.String(), err)
+	}
+	// The next partial chunk must start while the current bytes are consumed
+	// and must be canceled immediately when the downstream connection closes.
+	writer := testRangeWriter(func(b []byte) (int, error) {
+		select {
+		case <-lookahead:
+		case <-time.After(time.Second):
+			t.Error("lookahead did not start during write")
+		}
+		return 0, io.ErrClosedPipe
+	})
+	if err := pf.StreamRange(t.Context(), server.Client(), server.URL, nil, 2, 9, 24, writer); err != io.ErrClosedPipe {
+		t.Fatal(err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("prefetch continued after a seek/disconnect")
 	}
 }

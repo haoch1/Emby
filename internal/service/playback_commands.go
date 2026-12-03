@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,13 @@ import (
 	"emby/internal/store"
 )
 
-func (a *App) PlaybackCommand(sessionID, cmd, valueJSON string) (PlaybackSnapshot, error) {
+func (a *App) PlaybackCommand(ctx context.Context, sessionID, cmd, valueJSON string) (PlaybackSnapshot, error) {
+	if cmd == "set-sub-primary" || cmd == "set-sub-secondary" {
+		var id int
+		if json.Unmarshal([]byte(valueJSON), &id) == nil && id < -1 {
+			return a.selectLibrarySubtitle(ctx, sessionID, cmd, -(id + 2))
+		}
+	}
 	a.playMu.Lock()
 	defer a.playMu.Unlock()
 	p, err := a.playbackByID(sessionID)
@@ -80,6 +87,9 @@ func (a *App) PlaybackCommand(sessionID, cmd, valueJSON string) (PlaybackSnapsho
 	if err != nil {
 		return PlaybackSnapshot{}, fmt.Errorf("播放命令 %s 失败: %w", cmd, err)
 	}
+	if cmd == "seek" || cmd == "seek-rel" || cmd == "set-chapter" {
+		p.seekReport = true
+	}
 	if cmd == "set-sub-delay" || cmd == "set-sub-secondary-delay" {
 		p.subtitleRevision++
 	}
@@ -125,23 +135,24 @@ func (a *App) selectTrack(p *playback, n mpv.Snapshot, cmd string, id int) error
 		p.subtitleRevision++
 		p.reload[slot] = ""
 	}
-	if !p.remember || p.plan.SeriesID == "" {
-		return nil
-	}
 	streamIndex := p.streamIndex(n, kind, id)
 	if id == 0 {
 		streamIndex = -2 // media.PlaybackOptions reserves -2 for disabled.
 	} else if kind == "sub" && streamIndex >= 0 && p.subtitles[streamIndex].local {
 		return nil
 	}
-	if *index != nil && **index == streamIndex {
-		return nil
+	a.rememberTrack(p, index, streamIndex)
+	return nil
+}
+
+func (a *App) rememberTrack(p *playback, index **int, streamIndex int) {
+	if !p.remember || p.plan.SeriesID == "" || (*index != nil && **index == streamIndex) {
+		return
 	}
 	*index = &streamIndex
 	if err := a.store.SetSeriesPlaybackMemory(p.plan.ServerID, p.plan.SeriesID, p.memory); err != nil {
 		a.log("WARN", "playback", "无法保存剧集轨道设置")
 	}
-	return nil
 }
 
 func (p *playback) track(n mpv.Snapshot, kind string, id int) *mpv.Track {

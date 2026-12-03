@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"emby/internal/media"
 	"emby/internal/mpv"
@@ -154,6 +155,10 @@ func (a *App) onMPVEvent(id string, event mpv.Event) {
 			a.gateway.Unregister(p.reg.Token)
 		}
 	} else {
+		if event.Kind == mpv.EventPlaybackRestart && p.seekReport {
+			p.seekReport = false
+			p.lastProgress = time.Time{}
+		}
 		a.updateReporting(p, n)
 	}
 	switch event.Kind {
@@ -265,6 +270,9 @@ func (p *playback) initialTracks() (audio, primary, secondary int, external []mp
 			continue
 		}
 		isPrimary, isSecondary := source.Index == p.plan.PrimarySubIndex, source.Index == p.plan.SecondarySubIndex
+		if !isPrimary && !isSecondary {
+			continue
+		}
 		if isPrimary {
 			primary = 0
 		}
@@ -339,6 +347,12 @@ func (p *playback) tracks(n mpv.Snapshot) ([]media.PlaybackTrackInfo, []media.Pl
 		item := media.PlaybackTrackInfo{ID: track.ID, Type: track.Type, Title: track.Title, Language: track.Language,
 			Codec: track.Codec, Selected: track.Selected, SecondarySelected: track.SecondarySelected, External: track.External}
 		index := p.streamIndex(n, track.Type, track.ID)
+		// Converted embedded tracks are exposed through the same selectable
+		// gateway track as external subtitles, so avoid a duplicate menu entry.
+		if sub, ok := p.subtitles[index]; track.Type == "sub" && !track.External && ok && p.useGatewayTrack(sub) &&
+			track.ID != n.PrimarySubID && track.ID != n.SecondarySubID {
+			continue
+		}
 		if gatewayIndex, ok := gatewayTrackIndex(track); ok {
 			if track.ID != latest[gatewayIndex] && track.ID != n.PrimarySubID && track.ID != n.SecondarySubID {
 				continue
@@ -357,6 +371,17 @@ func (p *playback) tracks(n mpv.Snapshot) ([]media.PlaybackTrackInfo, []media.Pl
 		} else {
 			subtitles = append(subtitles, item)
 		}
+	}
+	for _, source := range p.plan.Subtitles {
+		sub := p.subtitles[source.Index]
+		if !p.useGatewayTrack(sub) || latest[source.Index] != 0 || sub.url == "" {
+			continue
+		}
+		index := source.Index
+		// Native track IDs are positive. Reserve negative menu IDs below auto (-1)
+		// for tracks which will be added to libmpv only when selected.
+		subtitles = append(subtitles, media.PlaybackTrackInfo{ID: -2 - index, EmbyIndex: &index, Type: "sub",
+			Title: source.Title, Language: source.Language, Codec: source.Format, External: source.External})
 	}
 	return audio, subtitles
 }

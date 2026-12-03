@@ -1,5 +1,23 @@
 package media
 
+type PlaybackCheckIn struct {
+	ItemID              string  `json:"ItemId"`
+	MediaSourceID       string  `json:"MediaSourceId"`
+	PlaySessionID       string  `json:"PlaySessionId,omitempty"`
+	PlayMethod          string  `json:"PlayMethod"`
+	EventName           string  `json:"EventName,omitempty"`
+	PositionTicks       int64   `json:"PositionTicks"`
+	IsPaused            bool    `json:"IsPaused"`
+	IsMuted             bool    `json:"IsMuted"`
+	VolumeLevel         int     `json:"VolumeLevel"`
+	PlaybackRate        float64 `json:"PlaybackRate"`
+	AudioStreamIndex    int     `json:"AudioStreamIndex"`
+	SubtitleStreamIndex int     `json:"SubtitleStreamIndex"`
+	SubtitleOffset      float64 `json:"SubtitleOffset"`
+	CanSeek             bool    `json:"CanSeek"`
+	Failed              bool    `json:"Failed,omitempty"`
+}
+
 type PlaybackCapabilities struct {
 	LibMPVAvailable  bool   `json:"libmpvAvailable"`
 	LibMPVVersion    string `json:"libmpvVersion"`

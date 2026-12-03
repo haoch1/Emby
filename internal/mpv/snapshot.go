@@ -7,7 +7,7 @@ import (
 )
 
 var observedProperties = []string{
-	"time-pos", "duration", "pause", "seeking", "paused-for-cache", "demuxer-cache-duration", "cache-speed",
+	"time-pos", "duration", "pause", "seeking", "seekable", "paused-for-cache", "demuxer-cache-duration", "cache-speed",
 	"chapter", "chapter-list", "track-list", "aid", "sid", "secondary-sid", "sub-delay", "secondary-sub-delay",
 	"audio-delay", "volume", "mute", "speed", "container-fps", "estimated-vf-fps", "frame-drop-count",
 	"video-format", "audio-codec-name", "audio-params", "video-bitrate", "video-params", "video-out-params",
@@ -124,6 +124,7 @@ func (a *actor) readProperties() {
 		s.Muted = asBool(p["mute"])
 	}
 	s.Buffering, s.Seeking = !s.FileLoaded || asBool(p["paused-for-cache"]), asBool(p["seeking"])
+	s.Seekable = asBool(p["seekable"])
 	s.BufferedSeconds = s.PositionSeconds + max(0, asFloat(p["demuxer-cache-duration"]))
 	if s.DurationSeconds > 0 {
 		s.BufferedSeconds = min(s.DurationSeconds, s.BufferedSeconds)

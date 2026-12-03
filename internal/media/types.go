@@ -137,8 +137,10 @@ type MediaDetail struct {
 	MediaSources []MediaSourceInfo `json:"mediaSources"`
 	Chapters     []ChapterInfo     `json:"chapters"`
 	People       []PersonInfo      `json:"people"`
+	PeopleError  string            `json:"peopleError,omitempty"`
 	Similar      []MediaItem       `json:"similar"`
 	Seasons      []MediaItem       `json:"seasons"`
+	SeasonsError string            `json:"seasonsError,omitempty"`
 	ExternalIDs  map[string]string `json:"externalIds"`
 }
 
@@ -210,6 +212,7 @@ type HomeData struct {
 	Libraries        []LibraryView       `json:"libraries"`
 	ContinueWatching []MediaItem         `json:"continueWatching"`
 	LatestShelves    []HomeShelf         `json:"latestShelves"`
+	ShelfError       string              `json:"shelfError,omitempty"`
 }
 
 // RemoteSubtitleOption matches frontend remote subtitle search results.

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -64,7 +65,9 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request, sess *active
 		return
 	}
 	req.Header = proxyHeaders(sess, targetURL)
-	copyRequestRange(req.Header, r.Header)
+	if target != sess.plan.UpstreamURL && !playlistPath(targetURL) {
+		copyRequestRange(req.Header, r.Header)
+	}
 	client := s.netMgr.MediaClient()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -72,8 +75,13 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request, sess *active
 		return
 	}
 	defer resp.Body.Close()
+	s.serveMediaResponse(w, r, sess, targetURL, resp)
+}
 
-	if resp.StatusCode != http.StatusOK {
+// A static Emby route can redirect to an HLS URL, including extensionless
+// CDN paths. Handle the final upstream representation on both gateway routes.
+func (s *Server) serveMediaResponse(w http.ResponseWriter, r *http.Request, sess *activeSession, targetURL *url.URL, resp *http.Response) {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		forwardResponse(w, r, resp, resp.Body)
 		return
 	}
@@ -81,7 +89,7 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request, sess *active
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL
 	}
-	isPlaylist := playlistPath(finalURL) || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "mpegurl")
+	isPlaylist := playlistPath(finalURL) || playlistContentType(resp.Header.Get("Content-Type"))
 	if r.Method == http.MethodHead {
 		if isPlaylist {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -98,6 +106,10 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request, sess *active
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxHLSPlaylistBytes+1))
 	if err != nil || len(payload) > maxHLSPlaylistBytes {
 		http.Error(w, "invalid HLS playlist", http.StatusBadGateway)
+		return
+	}
+	if resp.StatusCode == http.StatusPartialContent && resp.Header.Get("Content-Range") != fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)) {
+		http.Error(w, "incomplete HLS playlist", http.StatusBadGateway)
 		return
 	}
 	playlist := s.rewritePlaylist(string(payload), finalURL, sess.token)
@@ -123,17 +135,21 @@ func playlistPath(u *url.URL) bool {
 	return extension == ".m3u8" || extension == ".m3u"
 }
 
+func playlistContentType(contentType string) bool {
+	return strings.Contains(strings.ToLower(contentType), "mpegurl")
+}
+
 var uriAttribute = regexp.MustCompile(`\bURI="[^"]+"`)
 
 func (s *Server) rewritePlaylist(playlist string, base *url.URL, token string) string {
 	toProxy := func(raw string) string {
 		u, err := url.Parse(raw)
 		if err != nil {
-			return ""
+			return s.baseURL + "/s/" + token + "/invalid"
 		}
 		target := base.ResolveReference(u)
 		if _, err := parseHTTPURL(target.String()); err != nil {
-			return raw
+			return s.baseURL + "/s/" + token + "/invalid"
 		}
 		return s.hlsURL(token, target.String())
 	}

@@ -12,6 +12,8 @@
   let address = $state('');
   let username = $state('');
   let password = $state('');
+  let imported = $state<{address: string; username: string; token: string; userId?: string} | null>(null);
+  let useImport = $derived(imported?.address === address.trim() && imported?.username === username.trim() && !password);
   let showPassword = $state(false);
   let serverType = $state<'emby' | 'jellyfin'>('emby');
   let busy = $state(false);
@@ -21,6 +23,7 @@
     if (open) {
       errText = '';
       showPassword = false;
+      imported = null;
       if (editing) {
         name = editing.name;
         address = editing.address;
@@ -44,6 +47,7 @@
       address = hint.address || address;
       username = hint.username || username;
       password = hint.password || password;
+      imported = hint.accessToken ? {address: address.trim(), username: username.trim(), token: hint.accessToken, userId: hint.userId} : null;
       name = hint.name || name;
       serverType = hint.serverType ?? serverType;
     } catch (err) { errText = errorMessage(err); }
@@ -56,7 +60,7 @@
     errText = '';
     try {
       const saved = await emby.saveServer({ id: editing?.id, name: name.trim(), address: address.trim(), username: username.trim(),
-        password, serverType, private: editing?.private ?? false });
+        password, token: useImport ? imported?.token : undefined, userId: useImport ? imported?.userId : undefined, serverType, private: editing?.private ?? false });
       password = '';
       appStore.closeServerEditor();
       await appStore.openServer(saved.id).catch(err => appStore.showToast(errorMessage(err), 'error'));
@@ -106,14 +110,14 @@
 
         <label class="se-field">
           <span>用户名</span>
-          <input class="donby-input" type="text" autocomplete="username" placeholder="输入服务器账号" bind:value={username} required />
+          <input class="donby-input" type="text" autocomplete="username" placeholder="输入服务器账号" bind:value={username} required={!useImport} />
         </label>
 
         <div class="se-field">
           <label for="server-password">密码</label>
           <div class="secret">
             <input id="server-password" class="donby-input" type={showPassword ? 'text' : 'password'} autocomplete="current-password"
-              placeholder={editing ? '留空保留当前密码' : '服务器密码'} bind:value={password} />
+              placeholder={useImport ? '已导入访问令牌' : editing ? '留空保留当前密码' : '服务器密码'} bind:value={password} />
             <button type="button" aria-label="显示密码" aria-pressed={showPassword} aria-controls="server-password"
               title={showPassword ? '隐藏密码' : '显示密码'} onclick={() => showPassword = !showPassword}>
               <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />

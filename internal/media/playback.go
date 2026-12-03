@@ -14,7 +14,23 @@ import (
 
 const ticksPerSecond = float64(10_000_000)
 
+// Embedded formats are decoded by libmpv. The gateway also serves external
+// text and PGS streams without asking Emby to burn them into the video.
+func nativeSubtitleProfiles() []map[string]string {
+	var profiles []map[string]string
+	for _, format := range []string{"srt", "subrip", "ass", "ssa", "vtt", "webvtt", "pgs", "pgssub", "hdmv_pgs_subtitle", "sup", "dvdsub", "dvbsub", "mov_text"} {
+		profiles = append(profiles, map[string]string{"Format": format, "Method": "Embed"})
+		switch format {
+		case "dvdsub", "dvbsub", "mov_text":
+		default:
+			profiles = append(profiles, map[string]string{"Format": format, "Method": "External"})
+		}
+	}
+	return profiles
+}
+
 type PlaybackOptions struct {
+	ApplySeriesDefaults       func(seriesID string, options *PlaybackOptions)
 	ExplicitSourceID          string
 	AudioIndex                *int
 	SubtitleIndex             *int
@@ -27,30 +43,29 @@ type PlaybackOptions struct {
 	FallbackCreditsSec        int
 }
 
-// PlanPlayback selects original media for libmpv, with a server-provided transcode as a fallback.
+// PlanPlayback negotiates original media for libmpv without requesting transcoding.
 func (c *Client) PlanPlayback(ctx context.Context, ep Endpoint, itemID string, opts PlaybackOptions) (PlaybackPlan, error) {
 	item, err := c.getRawItem(ctx, ep, itemID)
 	if err != nil {
 		return PlaybackPlan{}, err
 	}
-	if len(item.MediaSources) == 0 && len(item.MediaStreams) > 0 {
-		item.MediaSources = []rawMediaSourceDTO{{ID: item.ID, Container: item.Container, RunTimeTicks: item.RunTimeTicks, MediaStreams: item.MediaStreams}}
+	if opts.ApplySeriesDefaults != nil && item.SeriesID != "" {
+		opts.ApplySeriesDefaults(item.SeriesID, &opts)
 	}
 	info, base, err := c.playbackInfo(ctx, ep, itemID, opts)
 	if err != nil {
-		if ctx.Err() != nil {
-			return PlaybackPlan{}, ctx.Err()
-		}
-		if len(item.MediaSources) == 0 {
-			return PlaybackPlan{}, err
-		}
-		base, err = c.resolvedBase(ctx, ep)
-		if err != nil {
-			return PlaybackPlan{}, err
-		}
+		return PlaybackPlan{}, err
 	}
-	if len(info.MediaSources) == 0 {
-		info.MediaSources = item.MediaSources
+	switch info.ErrorCode {
+	case "":
+	case "NotAllowed":
+		return PlaybackPlan{}, errors.New("服务器未允许此账号播放该媒体")
+	case "RateLimitExceeded":
+		return PlaybackPlan{}, errors.New("已达到服务器播放限制，请稍后再试")
+	case "NoCompatibleStream":
+		return PlaybackPlan{}, errors.New("服务器未提供与播放器兼容的直放媒体源")
+	default:
+		return PlaybackPlan{}, errors.New("服务器拒绝了本次播放请求")
 	}
 	picked, err := pickMediaSource(info.MediaSources, opts.ExplicitSourceID)
 	if err != nil {
@@ -59,19 +74,10 @@ func (c *Client) PlanPlayback(ctx context.Context, ep Endpoint, itemID string, o
 	picked = mergeMediaSource(picked, item)
 
 	method := "DirectPlay"
-	var upstream string
-	switch {
-	case picked.SupportsDirectPlay || (!picked.SupportsDirectStream && picked.DirectStreamURL == "" && picked.TranscodingURL == ""):
-		original := picked
-		original.DirectStreamURL = ""
-		upstream = buildDirectStreamURL(base, itemID, original)
-	case picked.SupportsDirectStream || picked.DirectStreamURL != "":
+	if picked.SupportsDirectStream && (!picked.SupportsDirectPlay || picked.DirectStreamURL != "") {
 		method = "DirectStream"
-		upstream = buildDirectStreamURL(base, itemID, picked)
-	default:
-		method = "Transcode"
-		upstream = resolveRelativeUpstream(base, picked.TranscodingURL)
 	}
+	upstream := buildDirectStreamURL(base, itemID, picked, info.PlaySessionID)
 	target, err := url.Parse(upstream)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.User != nil {
 		return PlaybackPlan{}, errors.New("无效的媒体流地址")
@@ -117,6 +123,7 @@ func (c *Client) PlanPlayback(ctx context.Context, ep Endpoint, itemID string, o
 			}
 		}
 	}
+	audioIndex = selectTrackIndex(streams, "Audio", picked.DefaultAudioIndex, audioIndex)
 	audioIndex = selectTrackIndex(streams, "Audio", opts.AudioIndex, audioIndex)
 	mapped := c.mapRawItem(ep, item)
 	episodeCode := ""
@@ -154,7 +161,7 @@ func pickMediaSource(sources []rawMediaSourceDTO, explicitID string) (rawMediaSo
 	}
 	if explicitID != "" {
 		for _, source := range sources {
-			if source.ID == explicitID {
+			if source.ID == explicitID && (source.SupportsDirectPlay || source.SupportsDirectStream) {
 				return source, nil
 			}
 		}
@@ -167,11 +174,11 @@ func pickMediaSource(sources []rawMediaSourceDTO, explicitID string) (rawMediaSo
 		}
 	}
 	for _, source := range sources {
-		if source.SupportsDirectStream || source.DirectStreamURL != "" || source.TranscodingURL == "" {
+		if source.SupportsDirectStream {
 			return source, nil
 		}
 	}
-	return sources[0], nil
+	return rawMediaSourceDTO{}, errors.New("服务器未提供可直放的媒体源")
 }
 
 func mergeMediaSource(source rawMediaSourceDTO, item rawItemDTO) rawMediaSourceDTO {
@@ -214,8 +221,8 @@ func mergeMediaSource(source rawMediaSourceDTO, item rawItemDTO) rawMediaSourceD
 	return source
 }
 
-func buildDirectStreamURL(base, itemID string, source rawMediaSourceDTO) string {
-	if source.DirectStreamURL != "" {
+func buildDirectStreamURL(base, itemID string, source rawMediaSourceDTO, playSessionID string) string {
+	if source.SupportsDirectStream && source.DirectStreamURL != "" {
 		return resolveRelativeUpstream(base, source.DirectStreamURL)
 	}
 	ext := strings.TrimSpace(strings.Split(source.Container, ",")[0])
@@ -225,6 +232,9 @@ func buildDirectStreamURL(base, itemID string, source rawMediaSourceDTO) string 
 	q := url.Values{"Static": {"true"}}
 	if source.ID != "" {
 		q.Set("MediaSourceId", source.ID)
+	}
+	if playSessionID != "" {
+		q.Set("PlaySessionId", playSessionID)
 	}
 	return fmt.Sprintf("%s/Videos/%s/stream%s?%s", base, url.PathEscape(itemID), ext, q.Encode())
 }
@@ -244,6 +254,12 @@ func resolveRelativeUpstream(base, raw string) string {
 	prefix := strings.TrimRight(origin.Path, "/")
 	if prefix != "" && (target.Path == prefix || strings.HasPrefix(target.Path, prefix+"/")) {
 		return origin.ResolveReference(target).String()
+	}
+	// Servers behind a reverse proxy may return a path starting at their
+	// own /emby mount without the external mount prefix.
+	if strings.HasSuffix(strings.ToLower(prefix), "/emby") && strings.HasPrefix(strings.ToLower(target.Path), "/emby/") {
+		externalBase := strings.TrimRight(base, "/")
+		return externalBase[:len(externalBase)-len("/emby")] + raw
 	}
 	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(raw, "/")
 }
@@ -351,13 +367,7 @@ func extractUpstreamSubtitles(base, itemID string, ms rawMediaSourceDTO, primary
 		if !strings.EqualFold(st.Type, "Subtitle") || st.Index < 0 {
 			continue
 		}
-		fmtExt := mapTextSubtitleFormat(st.Codec)
-		if fmtExt == "" {
-			switch strings.ToLower(st.Codec) {
-			case "pgs", "pgssub", "hdmv_pgs_subtitle", "sup":
-				fmtExt = "sup"
-			}
-		}
+		fmtExt := subtitleDeliveryFormat(st)
 		if fmtExt == "" {
 			continue
 		}
@@ -393,5 +403,26 @@ func mapTextSubtitleFormat(codec string) string {
 		return "ssa"
 	default:
 		return ""
+	}
+}
+
+func subtitleDeliveryFormat(st rawStreamDTO) string {
+	format := strings.TrimSpace(st.DeliveryFormat)
+	if format == "" {
+		if target, err := url.Parse(st.DeliveryURL); err == nil {
+			ext := strings.ToLower(strings.TrimPrefix(path.Ext(target.Path), "."))
+			if ext == "sup" || mapTextSubtitleFormat(ext) != "" {
+				format = ext
+			}
+		}
+	}
+	if format == "" {
+		format = st.Codec
+	}
+	switch strings.ToLower(format) {
+	case "pgs", "pgssub", "hdmv_pgs_subtitle", "sup":
+		return "sup"
+	default:
+		return mapTextSubtitleFormat(format)
 	}
 }

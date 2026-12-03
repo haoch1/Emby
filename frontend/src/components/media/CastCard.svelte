@@ -38,7 +38,7 @@
   <div class="cast-role" title={roleLabel}>{roleLabel}</div>
 {/snippet}
 
-{#if onclick}
+{#if onclick && person.id}
   <button type="button" class="cast-card clickable" onclick={() => onclick?.(person)}>{@render portrait()}</button>
 {:else}
   <figure class="cast-card">{@render portrait()}</figure>

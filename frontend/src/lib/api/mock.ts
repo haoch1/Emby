@@ -369,7 +369,7 @@ function persistServers() { save('servers', servers); save('lines', lines); save
 function session() { return { serverId: activeId, serverName: servers.find(s => s.id === activeId)?.name ?? '' }; }
 const source: MediaSourceInfo = {
   id: 'ultra', name: '2160p · Dolby Vision', container: 'mkv', width: 3840, height: 2160, sizeBytes: 17_276_485_632,
-  bitrate: 42_600_000, videoCodec: 'HEVC', frameRate: 23.976, hdrLabel: 'Dolby Vision', resolutionLabel: '4K',
+  bitrate: 42_600_000, videoCodec: 'HEVC', fps: 23.976, hdrLabel: 'Dolby Vision', resolutionLabel: '4K',
   mediaStreams: [
     { index: 1, type: 'Audio', codec: 'TrueHD', displayTitle: '原声 · Dolby Atmos' },
     { index: 2, type: 'Audio', codec: 'AC3', displayTitle: '国语 · 5.1' },
@@ -548,10 +548,11 @@ export const mockAdapter: EmbyBackend = {
     return {
       server: server(), libraries: visible, heroItems: catalog.slice(0, 6).map(i => view(i)),
       continueWatching: [...details.values()].map(d => view(d.item)).filter(i => i.type !== 'Series' && !i.played && (i.positionTicks ?? 0) > 0).slice(0, 10),
-      latestShelves: visible.map(l => ({ libraryId: l.id, title: l.name, items: libraryItems(l.id) })),
+      latestShelves: visible.slice(0, 2).map(l => ({ libraryId: l.id, title: l.name, items: libraryItems(l.id) })),
     };
   },
   getLibraries: async (serverId?: string) => libraries(serverId || activeId),
+  getLatestShelf: async (_serverId, libraryId) => libraryItems(libraryId),
   getLibraryItems: async q => {
     const items = libraryItems(q.libraryId).filter(i => (!q.genre || i.genres?.includes(q.genre)) && (!q.year || q.year === i.year)
       && (!q.favorite || i.isFavorite) && (q.played == null || q.played === !!i.played)
@@ -567,13 +568,22 @@ export const mockAdapter: EmbyBackend = {
     return { genres: [...new Set(items.flatMap(i => i.genres ?? []))], years: [...new Set(items.map(i => i.year ?? 0))], types: [...new Set(items.map(i => i.type))] };
   },
   getItemDetail: async id => detail(id),
+  getEpisodeDetail: async id => detail(id),
   getSeasons: async id => detail(id).seasons,
   getEpisodes: async (seriesId, seasonId) => [...details.values()].filter(d => d.item.seriesId === seriesId && d.item.seasonId === seasonId).map(d => view(d.item)),
   getSimilarItems: async (id, limit) => similar(id, limit),
   getPersonItems: async (id, limit) => catalog.filter(i => details.get(i.id)?.people.some(p => p.id === id)).slice(0, limit).map(i => view(i)),
-  searchMedia: async (q, scope, limit) => servers.filter(s => !scope || s.id === scope).map(s => ({
+  searchMedia: async (q, scope, limit) => servers.filter(s => scope === 'all' ? !s.private || s.id === activeId : s.id === (scope || activeId)).map(s => ({
     serverId: s.id, serverName: s.name, items: catalog.filter(i => [i.name, i.originalTitle].join(' ').toLowerCase().includes(q.trim().toLowerCase())).slice(0, limit).map(i => view(i, s.id)),
   })),
+  searchPeople: async (q, scope, limit) => {
+    const people = new Map([...details.values()].flatMap(d => d.people.map(p => [p.id, p] as const)));
+    const matches = [...people.values()].filter(p => p.name.toLowerCase().includes(q.trim().toLowerCase()));
+    return servers.filter(s => scope === 'all' ? !s.private || s.id === activeId : s.id === (scope || activeId)).map(s => ({
+      serverId: s.id, serverName: s.name, total: matches.length,
+      items: matches.slice(0, limit).map(p => ({ ...p, type: 'Person', serverId: s.id })),
+    }));
+  },
   toggleFavorite: async (id, isFavorite) => { mutate(id, { isFavorite }); return isFavorite; },
   markPlayed: async (id, played) => { mutate(id, { played, positionTicks: 0 }); return played; },
   resetProgress: async id => { mutate(id, { positionTicks: 0, played: false }); },
@@ -636,7 +646,7 @@ export const mockAdapter: EmbyBackend = {
   },
   refreshPlaybackStats: async sessionId => ({ sessionId, videoCodec: 'HEVC', width: 3840, height: 2160, fps: 23.976, droppedFrames: 0, hwdecCurrent: 'preview', bufferedSeconds: 60 }),
   searchRemoteSubtitles: async (_id, language) => [{ id: 'preview-sub', title: '官方字幕', language, provider: '媒体库', format: 'srt' }],
-  downloadRemoteSubtitle: async () => {},
+  loadRemoteSubtitle: (id, subtitle, secondary) => mockAdapter.addExternalSubtitle(id, subtitle.title, secondary),
   pickLocalSubtitleFile: async () => ({ filePath: '', cancelled: true }),
   addExternalSubtitle: async (id, path, secondary) => {
     const s = current(id);
@@ -648,7 +658,9 @@ export const mockAdapter: EmbyBackend = {
   syncDualSubtitles: async () => ({ offsetSeconds: 0, confidence: 1, method: 'preview' }),
   syncAudioSubtitle: async () => ({ offsetSeconds: 0, confidence: 1, method: 'preview' }),
   getDanmakuStatus: async itemId => bindings[itemId]?.status ?? { itemId, matched: false, count: 0 },
-  searchDanmaku: async keyword => [{ episodeId: 101, animeTitle: keyword, episodeTitle: '第 1 集', sourceId: 'dandan-official' }],
+  rematchDanmaku: itemId => mockAdapter.getDanmakuStatus(itemId),
+  searchDanmaku: async (keyword, sourceId) => (prefs.danmaku.sources ?? []).filter(s => !sourceId || s.id === sourceId)
+    .map(s => ({ episodeId: 101, animeTitle: keyword, episodeTitle: '第 1 集', sourceId: s.id })),
   loadDanmakuComments: async (id, episode, sourceId) => payload(id, ['这个镜头很美', '原来伏笔藏在这里', '喜欢这段配乐'].map((text,i) => ({ timeSeconds: 3 + i * 9, mode: 'scroll', color: 0xffffff, text })), episode, sourceId),
   importDanmakuXML: async (id, xml) => {
     const doc = new DOMParser().parseFromString(xml, 'text/xml');

@@ -85,13 +85,18 @@ func editTimeline(text, format string, offset, scale float64, rewrite bool) ([]C
 	var cues []Cue
 	var result strings.Builder
 	var cue *Cue
+	var cueText strings.Builder
 	isVTT := format == "vtt" || format == "webvtt" || strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(text, "\ufeff")), "WEBVTT")
 	skipBlock := false
-	for _, rawLine := range strings.SplitAfter(text, "\n") {
+	for rawLine := range strings.SplitAfterSeq(text, "\n") {
 		line := strings.TrimRight(rawLine, "\r\n")
 		ending := rawLine[len(line):]
 		trimmed := strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
 		if trimmed == "" {
+			if cue != nil {
+				cue.Text = cueText.String()
+				cueText.Reset()
+			}
 			cue = nil
 			skipBlock = false
 		}
@@ -113,13 +118,21 @@ func editTimeline(text, format string, offset, scale float64, rewrite bool) ([]C
 				}
 			}
 		} else if cue != nil && trimmed != "" {
-			if cue.Text != "" {
-				cue.Text += "\n"
+			if cueText.Len() != 0 {
+				cueText.WriteByte('\n')
 			}
-			cue.Text += line
+			cueText.WriteString(line)
 		}
-		result.WriteString(line)
-		result.WriteString(ending)
+		if rewrite {
+			result.WriteString(line)
+			result.WriteString(ending)
+		}
+	}
+	if cue != nil {
+		cue.Text = cueText.String()
+	}
+	if !rewrite {
+		return cues, text
 	}
 	return cues, result.String()
 }

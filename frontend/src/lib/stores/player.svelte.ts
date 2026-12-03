@@ -18,7 +18,7 @@ class PlayerStore {
   telemetry = $state<PlaybackTelemetry>({ sessionId: '' });
   capabilities = $state<PlaybackCapabilities>({ libmpvAvailable: false, compositionReady: false, libmpvPath: '', libmpvVersion: '', ffmpegAvailable: false });
   danmaku = $state<DanmakuMatchStatus | null>(null);
-  comments = $state<DanmakuComment[]>([]);
+  comments = $state.raw<DanmakuComment[]>([]);
   danmakuSources = $state<DanmakuSource[]>([]);
   danmakuHeatmap = $state<number[]>([]);
   danmakuBusy = $state(false);
@@ -26,6 +26,7 @@ class PlayerStore {
   isStarting = $state(false);
   private generation = 0;
   private danmakuRevision = 0;
+  private matchRevision = 0;
   private commandRevision = 0;
   private events?: Promise<void>;
   private poll?: ReturnType<typeof setInterval>;
@@ -62,7 +63,7 @@ class PlayerStore {
     const task = this.queue.then(async () => {
       if (generation !== this.generation) return;
       await this.listen();
-      if (this.active) await this.stop(this.snapshot.positionSeconds);
+      if (this.active) await this.stop(this.snapshot.positionSeconds, false);
       if (generation !== this.generation) return;
       const { episodesQueue = [], ...request } = opts;
       const session = await emby.openPlayback({ ...request, serverId: item.serverId || appStore.session?.serverId || '', itemId: item.id });
@@ -114,7 +115,7 @@ class PlayerStore {
     this.queue = task.catch(() => {});
     return task;
   }
-  private async stop(position: number) {
+  private async stop(position: number, refreshLibrary = true) {
     const id = this.active?.session.sessionId;
     if (!id) return;
     await emby.closePlayback(id, position);
@@ -126,16 +127,22 @@ class PlayerStore {
     this.danmakuHeatmap = [];
     ++this.danmakuRevision;
     this.danmakuBusy = false;
-    void appStore.refresh();
+    if (refreshLibrary) void appStore.refresh();
   }
-  async syncDanmaku() {
+  async syncDanmaku(rematch = false) {
     const active = this.active;
     if (!active) return;
-    const [status, sources] = await Promise.all([emby.getDanmakuStatus(active.item.id), emby.listDanmakuSources()]);
+    const revision = this.danmakuRevision;
+    const match = ++this.matchRevision;
+    const sources = await emby.listDanmakuSources();
     if (active.session.sessionId !== this.active?.session.sessionId) return;
-    this.danmaku = status;
     this.danmakuSources = sources ?? [];
-    if (status.matched && status.episodeId && themeStore.prefs.danmaku.enabled) await this.loadDanmaku(status.episodeId, status.sourceId);
+    const getStatus = rematch ? emby.rematchDanmaku : emby.getDanmakuStatus;
+    const status = await getStatus(active.item.id);
+    if (active.session.sessionId !== this.active?.session.sessionId || revision !== this.danmakuRevision || match !== this.matchRevision) return;
+    if (rematch && !status.matched) throw Error('没有找到可确定的剧集，请手动搜索');
+    this.danmaku = status;
+    if (status.matched && status.episodeId && (rematch || themeStore.prefs.danmaku.enabled)) await this.loadDanmaku(status.episodeId, status.sourceId);
   }
   private async receive(load: (id: string) => Promise<DanmakuPayload>) {
     const active = this.active;

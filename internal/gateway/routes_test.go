@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,101 @@ func TestFailedFirstRangeChunkReturnsBadGateway(t *testing.T) {
 	}
 }
 
+func TestDeniedProbeDoesNotRepeatStreamRequest(t *testing.T) {
+	for _, status := range []int{401, 403, 429, 503} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var requests atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Header.Get("Range") != "bytes=0-0" {
+					t.Error("unexpected media request after probe")
+				}
+				w.Header().Set("Retry-After", "180")
+				w.WriteHeader(status)
+			}))
+			defer upstream.Close()
+			gw, err := Start(netx.NewManager(netx.Policy{Enable302Cache: true}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gw.Close()
+			reg := gw.Register(media.PlaybackPlan{UpstreamURL: upstream.URL}, "off")
+			resp, err := http.Get(reg.StreamURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if requests.Load() != 1 || resp.StatusCode != status || resp.Header.Get("Retry-After") != "180" {
+				t.Fatalf("requests %d, status %d, headers %v", requests.Load(), resp.StatusCode, resp.Header)
+			}
+		})
+	}
+}
+
+func TestRangePlaylistIsRewrittenBeforeReachingPlayer(t *testing.T) {
+	source := "#EXTM3U\n#EXTINF:2,\nsegment.ts"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			t.Error("unexpected byte range on playlist")
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(source)-1, len(source)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, source)
+	}))
+	defer up.Close()
+	gw, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	reg := gw.Register(media.PlaybackPlan{UpstreamURL: up.URL + "/playlist", IsHLS: true}, "off")
+	req, err := http.NewRequest(http.MethodGet, reg.StreamURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=0-")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != 200 || !strings.Contains(string(b), gw.BaseURL()+"/s/") || strings.Contains(string(b), "segment.ts") {
+		t.Fatalf("playlist status %d: %q, %v", res.StatusCode, b, err)
+	}
+}
+
+func TestStaticEmbyStreamServesRedirectedHLS(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Videos/item/stream":
+			http.Redirect(w, r, "/cdn/master", http.StatusFound)
+		case "/cdn/master":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXTINF:2,\nfirst.ts")
+		case "/cdn/first.ts":
+			_, _ = io.WriteString(w, "first segment")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+	gw, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	reg := gw.Register(media.PlaybackPlan{UpstreamURL: up.URL + "/Videos/item/stream"}, "off")
+	lines := strings.Split(string(getBody(t, reg.StreamURL, 200)), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[2], gw.BaseURL()+"/s/") {
+		t.Fatalf("unproxied playlist %q", lines)
+	}
+	if got := string(getBody(t, lines[2], 200)); got != "first segment" {
+		t.Fatal(got)
+	}
+}
+
 func TestImportedRawSubtitlesPreserveASSAndApplyIndependentTiming(t *testing.T) {
 	dir := t.TempDir()
 	primary := filepath.Join(dir, "movie.ass")
@@ -74,6 +170,15 @@ func TestImportedRawSubtitlesPreserveASSAndApplyIndependentTiming(t *testing.T) 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "media") }))
 	defer upstream.Close()
 	session := gw.Register(media.PlaybackPlan{UpstreamURL: upstream.URL}, "s2t")
+	online := media.RemoteSubtitleOption{ID: "english", Title: "Online", Language: "eng", Format: "srt"}
+	if _, _, err := gw.RegisterProviderSubtitle(session.Token, online, []byte("<html>login</html>")); err == nil {
+		t.Fatal("accepted a provider error page as subtitles")
+	}
+	cue := "1\n00:00:01,000 --> 00:00:02,000\nHello\n"
+	loaded, onlineURL, err := gw.RegisterProviderSubtitle(session.Token, online, []byte(cue))
+	if err != nil || loaded.Language != "eng" || string(getBody(t, onlineURL, http.StatusOK)) != cue {
+		t.Fatalf("provider track: %+v %v", loaded, err)
+	}
 	if _, _, err := gw.RegisterLocalSubtitle(session.Token, filepath.Join(dir, "movie.mp4")); err == nil {
 		t.Fatal("allowed a video path")
 	}

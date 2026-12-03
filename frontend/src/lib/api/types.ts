@@ -98,8 +98,8 @@ export interface ServerProfile {
   id: string; name: string; address: string; username: string; serverType?: 'emby' | 'jellyfin';
   activeLineId?: string; activeLineName?: string; latencyMs?: number; private?: boolean;
 }
-export interface ServerInput extends Omit<ServerProfile, 'id'> { id?: string; password?: string; token?: string }
-export interface ParsedServerHint { serverType?: 'emby' | 'jellyfin'; lines?: ServerLine[]; name?: string; address: string; username?: string; password?: string }
+export interface ServerInput extends Omit<ServerProfile, 'id'> { id?: string; password?: string; token?: string; userId?: string }
+export interface ParsedServerHint { accessToken?: string; userId?: string; serverType?: 'emby' | 'jellyfin'; lines?: ServerLine[]; name?: string; address: string; username?: string; password?: string }
 export interface SessionState { serverId?: string; serverName?: string; username?: string; userId?: string }
 export interface LibraryView {
   id: string; name: string; serverId?: string; originalTitle?: string; collectionType?: string;
@@ -116,7 +116,7 @@ export interface MediaItem {
   videoCodec?: string; audioCodec?: string; frameRate?: number;
 }
 export interface HomeShelf { libraryId: string; title: string; items: MediaItem[] }
-export interface HomeData { server: ServerProfile; heroItems: MediaItem[]; libraries: LibraryView[]; continueWatching: MediaItem[]; latestShelves: HomeShelf[] }
+export interface HomeData { server: ServerProfile; heroItems: MediaItem[]; libraries: LibraryView[]; continueWatching: MediaItem[]; latestShelves: HomeShelf[]; shelfError?: string }
 export interface LibraryQuery {
   libraryId: string; start?: number; limit?: number; query?: string; sortBy?: string; sortOrder?: string;
   genre?: string; year?: number; played?: boolean; favorite?: boolean; mediaType?: string;
@@ -125,7 +125,7 @@ export interface LibraryQuery {
 }
 export interface MediaPage { items: MediaItem[]; total: number }
 export interface LibraryFilterOptions { genres: string[]; years: number[]; types: string[] }
-export interface SearchGroup { serverId: string; serverName: string; items: MediaItem[] }
+export interface SearchGroup { serverId: string; serverName: string; items: MediaItem[]; total?: number; error?: string }
 export interface TrackInfo { id: number; title: string; language?: string; codec?: string; embyIndex?: number; type?: string; selected?: boolean }
 export interface MediaStream {
   index: number; type: string; codec: string; displayTitle: string; title?: string; language?: string; isDefault?: boolean;
@@ -133,14 +133,14 @@ export interface MediaStream {
 export type PlaybackTrackInfo = TrackInfo;
 export interface MediaSourceInfo {
   id: string; name: string; container?: string; sizeBytes?: number; bitrate?: number; videoCodec?: string;
-  audioCodec?: string; width?: number; height?: number; frameRate?: number; fps?: number; hdrLabel?: string; resolutionLabel?: string;
+  audioCodec?: string; width?: number; height?: number; fps?: number; hdrLabel?: string; resolutionLabel?: string;
   mediaStreams: MediaStream[];
 }
 export interface PersonInfo { id: string; name: string; role?: string; type?: string; primaryImageUrl?: string }
 export interface ChapterInfo { name: string; startTicks: number; imageUrl?: string }
 export interface MediaDetail {
   item: MediaItem; mediaSources: MediaSourceInfo[]; chapters: ChapterInfo[]; people: PersonInfo[];
-  similar: MediaItem[]; seasons: MediaItem[]; externalIds: Record<string,string>;
+  similar: MediaItem[]; seasons: MediaItem[]; externalIds: Record<string,string>; peopleError?: string; seasonsError?: string;
 }
 export interface PlaybackCapabilities { libmpvAvailable: boolean; libmpvVersion: string; libmpvPath: string; compositionReady: boolean; ffmpegAvailable: boolean; error?: string }
 export interface PlaybackOpenRequest {
@@ -199,15 +199,18 @@ export interface EmbyBackend {
   switchServerLine(serverId: string, lineId: string): Promise<ServerProfile>;
   testServerLines(serverId: string): Promise<ServerLineTest[]>;
   getHomeData(): Promise<HomeData>;
+  getLatestShelf(serverId: string, libraryId: string): Promise<MediaItem[]>;
   getLibraries(serverId?: string): Promise<LibraryView[]>;
   getLibraryItems(query: LibraryQuery): Promise<MediaPage>;
   getLibraryFilters(libraryId: string): Promise<LibraryFilterOptions>;
   getItemDetail(itemId: string): Promise<MediaDetail>;
+  getEpisodeDetail(itemId: string): Promise<MediaDetail>;
   getSeasons(seriesId: string): Promise<MediaItem[]>;
   getEpisodes(seriesId: string, seasonId: string): Promise<MediaItem[]>;
   getSimilarItems(itemId: string, limit: number): Promise<MediaItem[]>;
   getPersonItems(personId: string, limit: number): Promise<MediaItem[]>;
   searchMedia(query: string, scopeServerId: string, limit: number): Promise<SearchGroup[]>;
+  searchPeople(query: string, scopeServerId: string, limit: number): Promise<SearchGroup[]>;
   toggleFavorite(itemId: string, isFavorite: boolean): Promise<boolean>;
   markPlayed(itemId: string, played: boolean): Promise<boolean>;
   resetProgress(itemId: string): Promise<void>;
@@ -219,14 +222,15 @@ export interface EmbyBackend {
   getPlaybackSnapshot(sessionId: string): Promise<PlaybackSnapshot>;
   closePlayback(sessionId: string, positionSeconds: number): Promise<void>;
   refreshPlaybackStats(sessionId: string): Promise<PlaybackTelemetry>;
-  searchRemoteSubtitles(itemId: string, language: string): Promise<RemoteSubtitleOption[]>;
-  downloadRemoteSubtitle(itemId: string, subtitleId: string): Promise<void>;
+  searchRemoteSubtitles(sessionId: string, language: string): Promise<RemoteSubtitleOption[]>;
+  loadRemoteSubtitle(sessionId: string, subtitle: RemoteSubtitleOption, asSecondary: boolean): Promise<PlaybackSnapshot>;
   pickLocalSubtitleFile(): Promise<LocalSubtitleSelection>;
   addExternalSubtitle(sessionId: string, filePath: string, asSecondary: boolean): Promise<PlaybackSnapshot>;
   syncDualSubtitles(sessionId: string): Promise<SubtitleSyncResult>;
   syncAudioSubtitle(sessionId: string): Promise<SubtitleSyncResult>;
   getDanmakuStatus(itemId: string): Promise<DanmakuMatchStatus>;
-  searchDanmaku(keyword: string): Promise<DanmakuAnimeMatch[]>;
+  rematchDanmaku(itemId: string): Promise<DanmakuMatchStatus>;
+  searchDanmaku(keyword: string, sourceId: string): Promise<DanmakuAnimeMatch[]>;
   loadDanmakuComments(itemId: string, episodeId: number, sourceId: string): Promise<DanmakuPayload>;
   importDanmakuXML(itemId: string, xml: string): Promise<DanmakuPayload>;
   listDanmakuSources(): Promise<DanmakuSource[]>;

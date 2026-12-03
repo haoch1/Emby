@@ -43,6 +43,7 @@ type playback struct {
 	lastReport   progressEvent
 	lastProgress time.Time
 	finished     bool
+	seekReport   bool
 }
 
 func (a *App) OpenPlayback(ctx context.Context, req media.PlaybackOpenRequest) (media.PlaybackSession, error) {
@@ -67,6 +68,23 @@ func (a *App) OpenPlayback(ctx context.Context, req media.PlaybackOpenRequest) (
 		return media.PlaybackSession{}, err
 	}
 	ep := mediaEndpoint(resolved)
+	wid, ready := a.options.VideoTarget()
+	if wid == 0 || !ready {
+		return media.PlaybackSession{}, errors.New("原生视频合成尚未就绪")
+	}
+	// A server may allow only one stream per account. End the old stream
+	// and finish its stop check-in before negotiating another session.
+	a.playMu.Lock()
+	a.closePlaybackLocked(-1)
+	done := a.reportDone
+	a.playMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return media.PlaybackSession{}, ctx.Err()
+		}
+	}
 	prefs := a.store.GetPreferences()
 	options := media.PlaybackOptions{
 		ExplicitSourceID: req.MediaSourceID, FromBeginning: req.FromBeginning,
@@ -77,23 +95,21 @@ func (a *App) OpenPlayback(ctx context.Context, req media.PlaybackOpenRequest) (
 	// Series memory is keyed by Emby stream index so it survives libmpv IDs changing.
 	var memory store.SeriesPlaybackMemory
 	if prefs.Subtitle.RememberPerSeries {
-		item, err := a.media.GetItem(ctx, ep, req.ItemID)
-		if err != nil {
-			return media.PlaybackSession{}, err
-		}
-		memory, _ = a.store.GetSeriesPlaybackMemory(ep.ServerID, item.SeriesID)
-		if options.AudioIndex == nil {
-			options.AudioIndex = memory.AudioIndex
-		}
-		if options.SubtitleIndex == nil {
-			options.SubtitleIndex = memory.SubtitleIndex
-		}
-		options.SecondarySubIndex = memory.SecondarySubIndex
-		if memory.SkipIntroSec != nil {
-			options.FallbackIntroSec = *memory.SkipIntroSec
-		}
-		if memory.SkipOutroSec != nil {
-			options.FallbackCreditsSec = *memory.SkipOutroSec
+		options.ApplySeriesDefaults = func(seriesID string, options *media.PlaybackOptions) {
+			memory, _ = a.store.GetSeriesPlaybackMemory(ep.ServerID, seriesID)
+			if options.AudioIndex == nil {
+				options.AudioIndex = memory.AudioIndex
+			}
+			if options.SubtitleIndex == nil {
+				options.SubtitleIndex = memory.SubtitleIndex
+			}
+			options.SecondarySubIndex = memory.SecondarySubIndex
+			if memory.SkipIntroSec != nil {
+				options.FallbackIntroSec = *memory.SkipIntroSec
+			}
+			if memory.SkipOutroSec != nil {
+				options.FallbackCreditsSec = *memory.SkipOutroSec
+			}
 		}
 	}
 	plan, err := a.media.PlanPlayback(ctx, ep, req.ItemID, options)
@@ -102,10 +118,6 @@ func (a *App) OpenPlayback(ctx context.Context, req media.PlaybackOpenRequest) (
 	}
 	if err := ctx.Err(); err != nil {
 		return media.PlaybackSession{}, err
-	}
-	wid, ready := a.options.VideoTarget()
-	if wid == 0 || !ready {
-		return media.PlaybackSession{}, errors.New("原生视频合成尚未就绪")
 	}
 	a.playMu.Lock()
 	defer a.playMu.Unlock()
@@ -121,7 +133,6 @@ func (a *App) OpenPlayback(ctx context.Context, req media.PlaybackOpenRequest) (
 		a.log("ERROR", "playback", "无法加载 libmpv")
 		return media.PlaybackSession{}, errors.New("无法加载 runtime/libmpv-2.dll")
 	}
-	a.closePlaybackLocked(-1)
 	reg := a.gateway.Register(plan, prefs.Subtitle.ZhConvert)
 	if reg.Token == "" {
 		_ = controller.Close()
@@ -182,9 +193,18 @@ func (a *App) GetPlaybackSnapshot(sessionID string) (PlaybackSnapshot, error) {
 
 func (a *App) ClosePlayback(sessionID string, positionSeconds float64) error {
 	a.playMu.Lock()
-	defer a.playMu.Unlock()
+	var done <-chan struct{}
 	if a.play != nil && a.play.session.SessionID == sessionID {
 		a.closePlaybackLocked(positionSeconds)
+		done = a.reportDone
+	}
+	a.playMu.Unlock()
+	// The UI may immediately refresh "Continue Watching" from the server.
+	if done != nil {
+		select {
+		case <-done:
+		case <-a.ctx.Done():
+		}
 	}
 	return nil
 }
@@ -206,15 +226,15 @@ func (a *App) closePlaybackLocked(positionSeconds float64) {
 	p.cancel()
 	a.hideVideoLocked()
 	n := p.controller.Snapshot()
+	a.gateway.Unregister(p.reg.Token)
 	_ = p.controller.Close()
 	if !p.finished {
-		if !n.Ended && positionSeconds >= 0 && !math.IsInf(positionSeconds, 0) {
+		if !n.FileLoaded && !n.Ended && positionSeconds >= 0 && !math.IsInf(positionSeconds, 0) {
 			n.PositionSeconds = positionSeconds
 		}
 		p.lastReport = p.progress(n, "stop")
 		a.finishReporting(p, n)
 	}
-	a.gateway.Unregister(p.reg.Token)
 }
 
 func (a *App) hideVideoLocked() {
@@ -225,10 +245,8 @@ func (a *App) hideVideoLocked() {
 }
 
 type progressEvent struct {
-	action        string
-	ticks         int64
-	paused        bool
-	subtitleIndex int
+	action string
+	media.PlaybackCheckIn
 }
 
 type playbackReporter struct {
@@ -248,8 +266,35 @@ func (p *playback) progress(n mpv.Snapshot, action string) progressEvent {
 	if p.subtitles[subtitleIndex].local {
 		subtitleIndex = -1
 	}
-	return progressEvent{action: action, ticks: playbackTicks(position), paused: n.Paused,
-		subtitleIndex: subtitleIndex}
+	return progressEvent{action: action, PlaybackCheckIn: media.PlaybackCheckIn{
+		ItemID: p.plan.ItemID, MediaSourceID: p.plan.MediaSourceID, PlaySessionID: p.plan.PlaySessionID,
+		PlayMethod: p.plan.PlayMethod, PositionTicks: playbackTicks(position), IsPaused: n.Paused,
+		IsMuted: n.Muted, VolumeLevel: int(math.Round(n.Volume)), PlaybackRate: n.Speed,
+		AudioStreamIndex: p.streamIndex(n, "audio", n.AudioTrackID), SubtitleStreamIndex: subtitleIndex,
+		SubtitleOffset: n.PrimarySubDelay, CanSeek: n.Seekable, Failed: n.EndReason == mpv.EndError,
+	}}
+}
+
+func progressEventName(previous, current progressEvent) string {
+	switch {
+	case current.IsPaused != previous.IsPaused:
+		if current.IsPaused {
+			return "Pause"
+		}
+		return "Unpause"
+	case current.AudioStreamIndex != previous.AudioStreamIndex:
+		return "AudioTrackChange"
+	case current.SubtitleStreamIndex != previous.SubtitleStreamIndex:
+		return "SubtitleTrackChange"
+	case current.PlaybackRate != previous.PlaybackRate:
+		return "PlaybackRateChange"
+	case current.SubtitleOffset != previous.SubtitleOffset:
+		return "SubtitleOffsetChange"
+	case current.VolumeLevel != previous.VolumeLevel || current.IsMuted != previous.IsMuted:
+		return "VolumeChange"
+	default:
+		return "TimeUpdate"
+	}
 }
 
 func playbackTicks(seconds float64) int64 {
@@ -278,13 +323,16 @@ func (a *App) updateReporting(p *playback, n mpv.Snapshot) {
 			a.log("WARN", "records", "无法保存最近观看信息")
 		}
 	} else {
-		if e == p.lastReport || (e.paused == p.lastReport.paused && e.subtitleIndex == p.lastReport.subtitleIndex && now.Sub(p.lastProgress) < 10*time.Second) {
+		e.EventName = progressEventName(p.lastReport, e)
+		if e.EventName == "TimeUpdate" && now.Sub(p.lastProgress) < 10*time.Second {
 			return
 		}
 		p.report.enqueue(e)
 	}
+	if p.lastProgress.IsZero() || e.PositionTicks != p.lastReport.PositionTicks {
+		a.saveWatchProgress(p, n, e.PositionTicks)
+	}
 	p.lastProgress, p.lastReport = now, e
-	a.saveWatchProgress(p, n, e.ticks)
 }
 
 func (a *App) finishReporting(p *playback, n mpv.Snapshot) {
@@ -297,7 +345,7 @@ func (a *App) finishReporting(p *playback, n mpv.Snapshot) {
 		p.report.enqueue(p.progress(n, "start"))
 	}
 	p.report.enqueue(p.lastReport)
-	a.saveWatchProgress(p, n, p.lastReport.ticks)
+	a.saveWatchProgress(p, n, p.lastReport.PositionTicks)
 }
 
 func (a *App) saveWatchProgress(p *playback, n mpv.Snapshot, ticks int64) {
@@ -318,19 +366,42 @@ func (a *App) saveWatchProgress(p *playback, n mpv.Snapshot, ticks int64) {
 func (a *App) startReporter(p *playback) {
 	r := &playbackReporter{wake: make(chan struct{}, 1)}
 	p.report = r
+	done := make(chan struct{})
+	a.reportDone = done
+	// A paused native player may stop emitting position events.
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-ticker.C:
+				a.playMu.Lock()
+				if a.play == p && !p.finished {
+					a.updateReporting(p, p.controller.Snapshot())
+				}
+				a.playMu.Unlock()
+			}
+		}
+	}()
 	a.reporters.Go(func() {
+		defer close(done)
+		refused := false
 		for range r.wake {
 			r.mu.Lock()
 			queue := r.queue
 			r.queue = nil
 			r.mu.Unlock()
 			for _, event := range queue {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				err := a.media.ReportPlayback(ctx, p.endpoint, event.action, p.plan.ItemID, p.plan.MediaSourceID,
-					p.plan.PlaySessionID, event.ticks, event.paused, event.subtitleIndex)
-				cancel()
-				if err != nil {
-					a.log("WARN", "playback", "服务器播放进度上报失败")
+				if !refused {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					err := a.media.ReportPlayback(ctx, p.endpoint, event.action, event.PlaybackCheckIn)
+					cancel()
+					if err != nil {
+						refused = media.PlaybackReportingDenied(err)
+						a.log("WARN", "playback", "服务器播放进度上报失败")
+					}
 				}
 				if event.action == "stop" {
 					return

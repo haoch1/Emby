@@ -23,18 +23,22 @@ const detailItemFields = defaultItemFields + ",People,Chapters"
 
 // Endpoint identifies a server URL and decrypted user credentials for API calls.
 type Endpoint struct {
-	ServerType   string
-	ServerID     string
-	ServerName   string
-	Address      string
-	Username     string
-	UserID       string
-	AccessToken  string
-	ImageQuality string // "high" | "medium" | "original"
+	APIPrefix      *string // prefix learned during login on this primary route
+	BackupLine     bool
+	RemoteServerID string
+	ServerType     string
+	ServerID       string
+	ServerName     string
+	Address        string
+	Username       string
+	UserID         string
+	AccessToken    string
+	ImageQuality   string // "high" | "medium" | "original"
 }
 
 // AuthResult carries server metadata returned on login.
 type AuthResult struct {
+	APIPrefix      string
 	ServerType     string
 	ServerName     string
 	RemoteServerID string
@@ -45,9 +49,11 @@ type AuthResult struct {
 
 // Client communicates with Emby and Jellyfin HTTP APIs.
 type Client struct {
-	netMgr   *netx.Manager
-	deviceID string
-	prefixes sync.Map // normalized base address -> "" or "/emby"
+	netMgr    *netx.Manager
+	deviceID  string
+	publicIDs sync.Map // normalized address -> server ID observed without credentials
+	discovery sync.Map // address -> *prefixDiscovery while public info is in flight
+	prefixes  sync.Map // normalized base address -> "" or "/emby"
 }
 
 // NewClient creates a media Client backed by a shared netx.Manager.
@@ -99,21 +105,21 @@ func (c *Client) Authenticate(ctx context.Context, serverURL, username, password
 	var auth authDTO
 	usedPrefix := ""
 	var lastErr error
-	for _, prefix := range prefixCandidates(c.cachedPrefix(base)) {
+	for _, prefix := range c.prefixCandidates(base) {
 		auth = authDTO{}
 		reqURL := base + prefix + "/Users/AuthenticateByName"
 		if err := c.doJSON(ctx, http.MethodPost, reqURL, "", bodyPayload, &auth); err != nil {
 			lastErr = err
-			var apiErr *httpStatusError
-			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) {
-				return AuthResult{}, errors.New("用户名或密码错误")
+			if missingRoute(err) {
+				continue
 			}
-			continue
+			return AuthResult{}, err
 		}
 		if auth.AccessToken != "" && auth.User.ID != "" {
 			usedPrefix = prefix
 			break
 		}
+		return AuthResult{}, errors.New("服务器返回了不完整的登录信息")
 	}
 	if auth.AccessToken == "" || auth.User.ID == "" {
 		if lastErr != nil {
@@ -122,16 +128,10 @@ func (c *Client) Authenticate(ctx context.Context, serverURL, username, password
 		return AuthResult{}, errors.New("无法连接或认证到媒体服务器")
 	}
 	c.prefixes.Store(base, usedPrefix)
+	c.netMgr.AllowLoginToken(base, auth.AccessToken)
 
-	var sysInfo struct {
-		ServerName  string `json:"ServerName"`
-		ProductName string `json:"ProductName"`
-		ID          string `json:"Id"`
-	}
-	_ = c.doJSON(ctx, http.MethodGet, base+usedPrefix+"/System/Info", auth.AccessToken, nil, &sysInfo)
-	if sysInfo.ServerName == "" {
-		_ = c.doJSON(ctx, http.MethodGet, base+usedPrefix+"/System/Info/Public", "", nil, &sysInfo)
-	}
+	var sysInfo publicInfo
+	_ = c.doJSON(ctx, http.MethodGet, base+usedPrefix+"/System/Info/Public", "", nil, &sysInfo)
 
 	serverID := sysInfo.ID
 	if serverID == "" {
@@ -150,6 +150,7 @@ func (c *Client) Authenticate(ctx context.Context, serverURL, username, password
 		serverType = "emby"
 	}
 	return AuthResult{
+		APIPrefix:      usedPrefix,
 		ServerType:     serverType,
 		ServerName:     sysInfo.ServerName,
 		RemoteServerID: serverID,
@@ -159,7 +160,7 @@ func (c *Client) Authenticate(ctx context.Context, serverURL, username, password
 	}, nil
 }
 
-// Ping tests connectivity and latency against a server or line endpoint.
+// AuthenticateToken validates an existing user token.
 func (c *Client) AuthenticateToken(ctx context.Context, serverURL, token, userID string) (AuthResult, error) {
 	if strings.TrimSpace(token) == "" {
 		return AuthResult{}, errors.New("需要服务器访问令牌")
@@ -169,59 +170,79 @@ func (c *Client) AuthenticateToken(ctx context.Context, serverURL, token, userID
 		return AuthResult{}, err
 	}
 	path := "/Users/Me"
+	c.netMgr.AllowLoginToken(base, token)
 	if userID != "" {
 		path = "/Users/" + url.PathEscape(userID)
 	}
-	for _, prefix := range prefixCandidates(c.cachedPrefix(base)) {
-		var user struct{ ID, Name string }
-		if err := c.doJSON(ctx, http.MethodGet, base+prefix+path, token, nil, &user); err != nil || user.ID == "" {
-			continue
+	for _, prefix := range c.prefixCandidates(base) {
+		var user struct{ ID, Name, ServerID, ServerName string }
+		if err := c.doJSON(ctx, http.MethodGet, base+prefix+path, token, nil, &user); err != nil {
+			if missingRoute(err) {
+				continue
+			}
+			return AuthResult{}, err
 		}
-		var info struct{ ID, ServerName, ProductName string }
-		if err := c.doJSON(ctx, http.MethodGet, base+prefix+"/System/Info", token, nil, &info); err != nil {
-			_ = c.doJSON(ctx, http.MethodGet, base+prefix+"/System/Info/Public", "", nil, &info)
+		if user.ID == "" {
+			return AuthResult{}, errors.New("服务器返回了不完整的用户信息")
 		}
 		c.prefixes.Store(base, prefix)
-		return AuthResult{ServerType: serverType(info.ProductName), ServerName: info.ServerName, RemoteServerID: info.ID,
+		var info publicInfo
+		_ = c.doJSON(ctx, http.MethodGet, base+prefix+"/System/Info/Public", "", nil, &info)
+		if info.ID == "" {
+			info.ID = user.ServerID
+		}
+		if info.ServerName == "" {
+			info.ServerName = user.ServerName
+		}
+		return AuthResult{APIPrefix: prefix, ServerType: serverType(info.ProductName), ServerName: info.ServerName, RemoteServerID: info.ID,
 			UserID: user.ID, Username: user.Name, AccessToken: token}, nil
 	}
-	if ctx.Err() != nil {
-		return AuthResult{}, ctx.Err()
-	}
-	return AuthResult{}, errors.New("无法使用令牌登录媒体服务器")
+	return AuthResult{}, errors.New("找不到服务器的用户接口")
 }
 
-func (c *Client) Ping(ctx context.Context, serverURL, token string) (int64, error) {
-	base, err := normalizeBaseURL(serverURL)
+type publicInfo struct{ ID, ServerName, ProductName string }
+
+func (c *Client) publicServerInfo(ctx context.Context, address string) (publicInfo, string, error) {
+	base, err := normalizeBaseURL(address)
+	if err != nil {
+		return publicInfo{}, "", err
+	}
+	for _, prefix := range c.prefixCandidates(base) {
+		var info publicInfo
+		err = c.doJSON(ctx, http.MethodGet, base+prefix+"/System/Info/Public", "", nil, &info)
+		if err == nil {
+			c.publicIDs.Store(base, info.ID)
+			c.prefixes.Store(base, prefix)
+			return info, prefix, nil
+		}
+		if !missingRoute(err) {
+			break
+		}
+	}
+	return publicInfo{}, "", err
+}
+
+func (c *Client) VerifyServerIdentity(ctx context.Context, address, expected string) error {
+	if expected == "" {
+		return errors.New("主线路缺少服务器 ID，请先在主线路重新登录")
+	}
+	info, _, err := c.publicServerInfo(ctx, address)
+	if err != nil {
+		return err
+	}
+	if info.ID == "" || info.ID != expected {
+		return errors.New("线路的服务器 ID 与主线路不一致或无法验证")
+	}
+	return nil
+}
+
+func (c *Client) Ping(ctx context.Context, serverURL string) (int64, error) {
+	start := time.Now()
+	_, _, err := c.publicServerInfo(ctx, serverURL)
 	if err != nil {
 		return 0, err
 	}
-	prefix := c.cachedPrefix(base)
-	for _, p := range prefixCandidates(prefix) {
-		start := time.Now()
-		var out map[string]any
-		path := "/System/Info/Public"
-		useToken := ""
-		if token != "" {
-			path = "/System/Info"
-			useToken = token
-		}
-		if err := c.doJSON(ctx, http.MethodGet, base+p+path, useToken, nil, &out); err == nil {
-			c.prefixes.Store(base, p)
-			return max(1, time.Since(start).Milliseconds()), nil
-		} else if token != "" {
-			// Fallback to public ping if token check fails on backup line before login.
-			start = time.Now()
-			if errPub := c.doJSON(ctx, http.MethodGet, base+p+"/System/Info/Public", "", nil, &out); errPub == nil {
-				c.prefixes.Store(base, p)
-				return max(1, time.Since(start).Milliseconds()), nil
-			}
-		}
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-	}
-	return 0, errors.New("线路连接超时或服务器无响应")
+	return max(1, time.Since(start).Milliseconds()), nil
 }
 
 // GetViews lists root media libraries for the authenticated user.
@@ -307,7 +328,7 @@ func (c *Client) GetLatestItems(ctx context.Context, ep Endpoint, parentID strin
 	if limit <= 0 {
 		limit = 20
 	}
-	q := url.Values{"Limit": {strconv.Itoa(limit)}, "Fields": {defaultItemFields}, "IncludeItemTypes": {"Movie,Series"}, "GroupItems": {"true"}}
+	q := url.Values{"Limit": {strconv.Itoa(limit)}, "Fields": {defaultItemFields}, "MediaTypes": {"Video"}, "GroupItems": {"true"}}
 	if parentID != "" {
 		q.Set("ParentId", parentID)
 	}
@@ -324,17 +345,35 @@ func (c *Client) GetLibraryFilters(ctx context.Context, ep Endpoint, libraryID s
 		q.Set("ParentId", libraryID)
 	}
 	var filters struct {
-		Genres    []string
+		Genres    []json.RawMessage
 		Years     []int
 		ItemTypes []string
 	}
-	if err := c.apiGet(ctx, ep, "/Items/Filters2", q, &filters); err != nil {
-		if err := c.apiGet(ctx, ep, "/Items/Filters", q, &filters); err != nil {
+	if err := c.apiGet(ctx, ep, "/Items/Filters", q, &filters); err != nil {
+		var status *httpStatusError
+		if !errors.As(err, &status) || (status.Status != http.StatusNotFound && status.Status != http.StatusMethodNotAllowed) {
+			return LibraryFilterOptions{}, err
+		}
+		if err := c.apiGet(ctx, ep, "/Items/Filters2", q, &filters); err != nil {
 			return LibraryFilterOptions{}, err
 		}
 	}
+	genres := make([]string, 0, len(filters.Genres))
+	for _, raw := range filters.Genres {
+		var name string
+		if err := json.Unmarshal(raw, &name); err != nil {
+			var genre struct{ Name string }
+			if err := json.Unmarshal(raw, &genre); err != nil {
+				return LibraryFilterOptions{}, err
+			}
+			name = genre.Name
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			genres = append(genres, name)
+		}
+	}
 	sort.Sort(sort.Reverse(sort.IntSlice(filters.Years)))
-	return LibraryFilterOptions{Genres: nonNilStrings(filters.Genres), Years: nonNilInts(filters.Years), Types: nonNilStrings(filters.ItemTypes)}, nil
+	return LibraryFilterOptions{Genres: genres, Years: nonNilInts(filters.Years), Types: nonNilStrings(filters.ItemTypes)}, nil
 }
 
 func (c *Client) GetLibraryItems(ctx context.Context, ep Endpoint, query LibraryQuery) (MediaPage, error) {
@@ -433,6 +472,23 @@ func (c *Client) Search(ctx context.Context, ep Endpoint, query string, start, l
 	return MediaPage{Items: c.mapItems(ep, dto.Items), Total: dto.TotalRecordCount}, nil
 }
 
+// SearchPeople queries the user-scoped people index without enumerating the library.
+func (c *Client) SearchPeople(ctx context.Context, ep Endpoint, query string, start, limit int) (MediaPage, error) {
+	if strings.TrimSpace(query) == "" {
+		return MediaPage{Items: []MediaItem{}}, nil
+	}
+	if limit <= 0 {
+		limit = 40
+	}
+	q := url.Values{"UserId": {ep.UserID}, "SearchTerm": {strings.TrimSpace(query)}, "StartIndex": {strconv.Itoa(max(start, 0))},
+		"Limit": {strconv.Itoa(min(100, limit))}, "EnableImageTypes": {"Primary"}, "ImageTypeLimit": {"1"}}
+	var dto itemsDTO
+	if err := c.apiGet(ctx, ep, "/Persons", q, &dto); err != nil {
+		return MediaPage{}, err
+	}
+	return MediaPage{Items: c.mapItems(ep, dto.Items), Total: dto.TotalRecordCount}, nil
+}
+
 // GetItem retrieves full item detail metadata (cast, chapters, media versions).
 func (c *Client) GetItem(ctx context.Context, ep Endpoint, itemID string) (MediaItem, error) {
 	raw, err := c.getRawItem(ctx, ep, itemID)
@@ -504,10 +560,18 @@ func (c *Client) playbackInfo(ctx context.Context, ep Endpoint, itemID string, o
 		q.Set("MediaSourceId", mediaSourceID)
 	}
 	payload := map[string]any{
-		"UserId":               ep.UserID,
-		"EnableDirectPlay":     true,
-		"EnableDirectStream":   true,
-		"EnableTranscoding":    false,
+		"UserId":             ep.UserID,
+		"EnableDirectPlay":   true,
+		"EnableDirectStream": true,
+		"EnableTranscoding":  false,
+		"IsPlayback":         true,
+		"DeviceProfile": map[string]any{
+			"Name": "Emby Desktop libmpv",
+			"DirectPlayProfiles": []map[string]string{
+				{"Type": "Video", "Container": "mkv,matroska,mp4,m4v,mov,webm,avi,ts,mpegts,m2ts,mts,hls,m3u8,asf,wmv,mpg,mpeg,flv,ogv"},
+			},
+			"SubtitleProfiles": nativeSubtitleProfiles(),
+		},
 		"MaxStreamingBitrate":  1_000_000_000,
 		"AllowVideoStreamCopy": true,
 		"AllowAudioStreamCopy": true,
@@ -518,6 +582,9 @@ func (c *Client) playbackInfo(ctx context.Context, ep Endpoint, itemID string, o
 	if options.AudioIndex != nil && *options.AudioIndex >= 0 {
 		payload["AudioStreamIndex"] = *options.AudioIndex
 		q.Set("AudioStreamIndex", strconv.Itoa(*options.AudioIndex))
+	}
+	if options.SubtitleIndex != nil && *options.SubtitleIndex != -1 {
+		payload["SubtitleStreamIndex"] = max(-1, *options.SubtitleIndex)
 	}
 	var dto playbackInfoDTO
 	base, err := c.resolvedBase(ctx, ep)
@@ -530,38 +597,30 @@ func (c *Client) playbackInfo(ctx context.Context, ep Endpoint, itemID string, o
 	return dto, base, nil
 }
 
-// ReportPlayback notifies the Emby/Jellyfin server of playback start, progress, or stop.
-func (c *Client) ReportPlayback(
-	ctx context.Context,
-	ep Endpoint,
-	action string, // "start" | "progress" | "stop"
-	itemID, mediaSourceID, playSessionID string,
-	positionTicks int64,
-	paused bool,
-	subtitleIndex int,
-) error {
+func (c *Client) ReportPlayback(ctx context.Context, ep Endpoint, action string, event PlaybackCheckIn) error {
 	path := "/Sessions/Playing/Progress"
 	switch action {
 	case "start":
 		path = "/Sessions/Playing"
 	case "stop":
 		path = "/Sessions/Playing/Stopped"
+	case "progress":
+	default:
+		return errors.New("无效的播放会话事件")
 	}
-	payload := map[string]any{
-		"ItemId":        itemID,
-		"MediaSourceId": mediaSourceID,
-		"PlaySessionId": playSessionID,
-		"PositionTicks": positionTicks,
-		"IsPaused":      paused,
-	}
-	if subtitleIndex >= 0 {
-		payload["SubtitleStreamIndex"] = subtitleIndex
-	}
-	return c.apiCall(ctx, ep, http.MethodPost, path, nil, payload, nil)
+	return c.apiCall(ctx, ep, http.MethodPost, path, nil, event, nil)
+}
+
+func PlaybackReportingDenied(err error) bool {
+	var status *httpStatusError
+	return errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden)
 }
 
 // SearchRemoteSubtitles queries provider subtitles for itemID via Emby RemoteSearch.
-func (c *Client) SearchRemoteSubtitles(ctx context.Context, ep Endpoint, itemID, language string) ([]RemoteSubtitleOption, error) {
+func (c *Client) SearchRemoteSubtitles(ctx context.Context, ep Endpoint, itemID, sourceID, language string) ([]RemoteSubtitleOption, error) {
+	if itemID == "" || sourceID == "" {
+		return nil, errors.New("当前片源的信息不完整")
+	}
 	if language == "" {
 		language = "chi"
 	}
@@ -569,37 +628,46 @@ func (c *Client) SearchRemoteSubtitles(ctx context.Context, ep Endpoint, itemID,
 		ID                 string `json:"Id"`
 		Name               string `json:"Name"`
 		ProviderName       string `json:"ProviderName"`
+		Language           string `json:"Language"`
 		ThreeLetterISOName string `json:"ThreeLetterISOLanguageName"`
 		Format             string `json:"Format"`
 	}
 	path := fmt.Sprintf("/Items/%s/RemoteSearch/Subtitles/%s", url.PathEscape(itemID), url.PathEscape(language))
-	if err := c.apiGet(ctx, ep, path, nil, &dtos); err != nil {
+	if err := c.apiGet(ctx, ep, path, url.Values{"MediaSourceId": {sourceID}}, &dtos); err != nil {
 		return nil, err
 	}
 	out := make([]RemoteSubtitleOption, 0, len(dtos))
+	seen := make(map[string]bool)
 	for _, d := range dtos {
-		if d.ID == "" {
+		if !validSubtitleID(d.ID) || seen[d.ID] {
 			continue
 		}
 		fmtExt := strings.ToLower(strings.TrimSpace(d.Format))
-		if fmtExt == "" {
+		switch fmtExt {
+		case "subrip":
 			fmtExt = "srt"
+		case "webvtt":
+			fmtExt = "vtt"
+		case "srt", "vtt", "ass", "ssa":
+		default:
+			continue
+		}
+		seen[d.ID] = true
+		if d.Language == "" {
+			d.Language = d.ThreeLetterISOName
+		}
+		if d.Name == "" {
+			d.Name = strings.ToUpper(fmtExt) + " 字幕"
 		}
 		out = append(out, RemoteSubtitleOption{
 			ID:       d.ID,
 			Title:    d.Name,
-			Language: d.ThreeLetterISOName,
+			Language: d.Language,
 			Provider: d.ProviderName,
 			Format:   fmtExt,
 		})
 	}
 	return out, nil
-}
-
-// DownloadRemoteSubtitle asks the server to download and associate an online subtitle with the item.
-func (c *Client) DownloadRemoteSubtitle(ctx context.Context, ep Endpoint, itemID, subtitleID string) error {
-	path := fmt.Sprintf("/Items/%s/RemoteSearch/Subtitles/%s", url.PathEscape(itemID), url.PathEscape(subtitleID))
-	return c.apiCall(ctx, ep, http.MethodPost, path, nil, nil, nil)
 }
 
 // FetchArtwork fetches image bytes for an Emby item/person directly from upstream.
@@ -660,7 +728,7 @@ func (c *Client) FetchArtwork(ctx context.Context, ep Endpoint, itemID, kind, ta
 		return nil, "", errors.New("invalid artwork size")
 	}
 	ct := resp.Header.Get("Content-Type")
-	if ct == "" {
+	if ct == "" || strings.HasPrefix(ct, "application/octet-stream") {
 		ct = http.DetectContentType(data)
 	}
 	return data, ct, nil
@@ -673,7 +741,16 @@ type httpStatusError struct {
 }
 
 func (e *httpStatusError) Error() string {
-	return fmt.Sprintf("媒体服务器返回错误 (%d)", e.Status)
+	switch e.Status {
+	case http.StatusUnauthorized:
+		return "服务器未接受登录凭据或会话已失效（401），请重新登录"
+	case http.StatusForbidden:
+		return "服务器拒绝此操作（403），请检查账户权限和服务器规则"
+	case http.StatusTooManyRequests:
+		return "服务器正在限流（429），请稍后再试"
+	default:
+		return fmt.Sprintf("媒体服务器返回错误 (%d)", e.Status)
+	}
 }
 
 func (c *Client) apiGet(ctx context.Context, ep Endpoint, path string, query url.Values, out any) error {
@@ -693,105 +770,121 @@ func (c *Client) apiCall(ctx context.Context, ep Endpoint, method, path string, 
 }
 
 func (c *Client) resolvedBase(ctx context.Context, ep Endpoint) (string, error) {
+	base, err := c.discoverBase(ctx, ep)
+	if err != nil || !ep.BackupLine {
+		return base, err
+	}
+	address, err := normalizeBaseURL(ep.Address)
+	if err != nil {
+		return "", err
+	}
+	if id, ok := c.publicIDs.Load(address); ok {
+		if ep.RemoteServerID == "" || id.(string) != ep.RemoteServerID {
+			return "", errors.New("备用线路的服务器身份无法验证，请检查线路设置")
+		}
+		return base, nil
+	}
+	return base, c.VerifyServerIdentity(ctx, ep.Address, ep.RemoteServerID)
+}
+
+func (c *Client) discoverBase(ctx context.Context, ep Endpoint) (string, error) {
 	base, err := normalizeBaseURL(ep.Address)
 	if err != nil {
 		return "", err
 	}
+	if !ep.BackupLine && ep.APIPrefix != nil && (*ep.APIPrefix == "" || *ep.APIPrefix == "/emby") {
+		return base + *ep.APIPrefix, nil
+	}
 	if p, ok := c.prefixes.Load(base); ok {
 		return base + p.(string), nil
 	}
-	// Auto-detect root vs /emby cleanly on first call.
-	for _, p := range []string{"", "/emby"} {
-		var out map[string]any
-		if err := c.doJSON(ctx, http.MethodGet, base+p+"/System/Info/Public", "", nil, &out); err == nil {
-			c.prefixes.Store(base, p)
-			return base + p, nil
+	// Concurrent artwork and metadata can be the first requests after restart.
+	call := &prefixDiscovery{done: make(chan struct{})}
+	if existing, loaded := c.discovery.LoadOrStore(base, call); loaded {
+		other := existing.(*prefixDiscovery)
+		select {
+		case <-other.done:
+			return other.base, other.err
+		case <-ctx.Done():
+			return "", ctx.Err()
 		}
 	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	defer func() { close(call.done); c.discovery.Delete(base) }()
+	if p, ok := c.prefixes.Load(base); ok {
+		call.base = base + p.(string)
+		return call.base, nil
 	}
-	return base, nil
+	_, prefix, err := c.publicServerInfo(ctx, ep.Address)
+	if missingRoute(err) {
+		// Compatible servers can expose only authenticated library routes.
+		prefix = c.prefixCandidates(base)[0]
+		c.prefixes.Store(base, prefix)
+		err = nil
+	}
+	call.base, call.err = base+prefix, err
+	return call.base, call.err
 }
 
-func (c *Client) cachedPrefix(base string) string {
-	if v, ok := c.prefixes.Load(base); ok {
-		return v.(string)
-	}
-	return ""
+type prefixDiscovery struct {
+	done chan struct{}
+	base string
+	err  error
 }
 
-func prefixCandidates(preferred string) []string {
-	if preferred == "/emby" {
-		return []string{"/emby", ""}
+func (c *Client) prefixCandidates(base string) []string {
+	if prefix, ok := c.prefixes.Load(base); ok {
+		return []string{prefix.(string)}
+	}
+	if u, err := url.Parse(base); err == nil && strings.HasSuffix(strings.ToLower(u.Path), "/emby") {
+		return []string{""}
 	}
 	return []string{"", "/emby"}
 }
 
+func missingRoute(err error) bool {
+	var e *httpStatusError
+	return errors.As(err, &e) && (e.Status == http.StatusNotFound || e.Status == http.StatusMethodNotAllowed)
+}
+
 func (c *Client) doJSON(ctx context.Context, method, fullURL, token string, reqBody any, out any) error {
-	var bodyBytes []byte
+	var reader io.Reader
 	if reqBody != nil {
-		var err error
-		bodyBytes, err = json.Marshal(reqBody)
+		payload, err := json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
+		reader = bytes.NewReader(payload)
 	}
-
-	const maxAttempts = 3
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		var reader io.Reader
-		if bodyBytes != nil {
-			reader = bytes.NewReader(bodyBytes)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
-		if err != nil {
-			return err
-		}
-		c.setAuthHeaders(req.Header, token)
-		if reqBody != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-
-		resp, err := c.netMgr.APIClient().Do(req)
-		if err != nil {
-			return err
-		}
-
-		if resp.StatusCode == http.StatusTooManyRequests && method == http.MethodGet && attempt+1 < maxAttempts {
-			wait := retryAfterDelay(resp.Header.Get("Retry-After"))
-			resp.Body.Close()
-			select {
-			case <-time.After(wait):
-				continue
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
-		resp.Body.Close()
-		if readErr != nil {
-			return readErr
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return &httpStatusError{Status: resp.StatusCode}
-		}
-		if out == nil {
-			return nil
-		}
-		if len(raw) > 16<<20 {
-			return errors.New("server response too large")
-		}
-		if len(bytes.TrimSpace(raw)) == 0 {
-			return errors.New("empty server response")
-		}
-		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("invalid server response: %w", err)
-		}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
+	if err != nil {
+		return err
+	}
+	c.setAuthHeaders(req.Header, token)
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.netMgr.APIClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &httpStatusError{Status: resp.StatusCode}
+	}
+	if out == nil {
 		return nil
 	}
-	return errors.New("服务器限流，请稍后重试")
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > 16<<20 {
+		return errors.New("server response too large")
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("invalid server response: %w", err)
+	}
+	return nil
 }
 
 func (c *Client) setAuthHeaders(h http.Header, token string) {
@@ -815,22 +908,12 @@ func (c *Client) setAuthHeaders(h http.Header, token string) {
 	}
 }
 
-// AuthHeaders returns a header map suitable for upstream requests scoped to ep's origin.
+// AuthHeaders identifies the user when fetching negotiated media or subtitles.
 func (c *Client) AuthHeaders(ep Endpoint) http.Header {
 	h := make(http.Header)
 	c.setAuthHeaders(h, ep.AccessToken)
+	h.Set("Accept", "*/*")
 	return h
-}
-
-func retryAfterDelay(val string) time.Duration {
-	if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 {
-		d := time.Duration(n) * time.Second
-		if d > 10*time.Second {
-			return 10 * time.Second
-		}
-		return d
-	}
-	return 600 * time.Millisecond
 }
 
 func normalizeBaseURL(raw string) (string, error) {
@@ -846,7 +929,6 @@ func normalizeBaseURL(raw string) (string, error) {
 		return "", errors.New("服务器地址格式无效")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
-	u.Path = strings.TrimSuffix(u.Path, "/emby")
 	u.RawQuery = ""
 	u.ForceQuery = false
 	u.Fragment = ""
@@ -903,6 +985,7 @@ type itemsDTO struct {
 }
 
 type playbackInfoDTO struct {
+	ErrorCode     string              `json:"ErrorCode"`
 	MediaSources  []rawMediaSourceDTO `json:"MediaSources"`
 	PlaySessionID string              `json:"PlaySessionId"`
 }
@@ -918,6 +1001,8 @@ type rawItemDTO struct {
 	PremiereDate          string            `json:"PremiereDate"`
 	ParentThumbItemID     string            `json:"ParentThumbItemId"`
 	ParentThumbImageTag   string            `json:"ParentThumbImageTag"`
+	PrimaryImageTag       string            `json:"PrimaryImageTag"`
+	PrimaryImageItemID    string            `json:"PrimaryImageItemId"`
 	SeriesThumbImageTag   string            `json:"SeriesThumbImageTag"`
 	MediaStreams          []rawStreamDTO    `json:"MediaStreams"`
 	Similar               []rawItemDTO      `json:"Similar"`
@@ -984,6 +1069,7 @@ type rawUserDataDTO struct {
 }
 
 type rawMediaSourceDTO struct {
+	DefaultAudioIndex    *int            `json:"DefaultAudioStreamIndex"`
 	ID                   string          `json:"Id"`
 	Name                 string          `json:"Name"`
 	Path                 string          `json:"Path"`
@@ -1001,32 +1087,35 @@ type rawMediaSourceDTO struct {
 }
 
 type rawStreamDTO struct {
-	IsForced          bool    `json:"IsForced"`
-	IsHearingImpaired bool    `json:"IsHearingImpaired"`
-	DeliveryURL       string  `json:"DeliveryUrl"`
-	VideoRangeType    string  `json:"VideoRangeType"`
-	ColorTransfer     string  `json:"ColorTransfer"`
-	ColorPrimaries    string  `json:"ColorPrimaries"`
-	ColorSpace        string  `json:"ColorSpace"`
-	SampleRate        int     `json:"SampleRate"`
-	Index             int     `json:"Index"`
-	Type              string  `json:"Type"` // Video, Audio, Subtitle
-	Codec             string  `json:"Codec"`
-	Language          string  `json:"Language"`
-	DisplayTitle      string  `json:"DisplayTitle"`
-	Title             string  `json:"Title"`
-	IsDefault         bool    `json:"IsDefault"`
-	IsExternal        bool    `json:"IsExternal"`
-	Width             int     `json:"Width"`
-	Height            int     `json:"Height"`
-	BitRate           int     `json:"BitRate"`
-	VideoRange        string  `json:"VideoRange"`
-	BitDepth          int     `json:"BitDepth"`
-	Profile           string  `json:"Profile"`
-	Channels          int     `json:"Channels"`
-	ChannelLayout     string  `json:"ChannelLayout"`
-	RealFrameRate     float64 `json:"RealFrameRate"`
-	AvgFrameRate      float64 `json:"AverageFrameRate"`
+	DeliveryFormat       string  `json:"DeliveryFormat"`
+	ExtendedVideoType    string  `json:"ExtendedVideoType"`
+	ExtendedVideoSubType string  `json:"ExtendedVideoSubType"`
+	IsForced             bool    `json:"IsForced"`
+	IsHearingImpaired    bool    `json:"IsHearingImpaired"`
+	DeliveryURL          string  `json:"DeliveryUrl"`
+	VideoRangeType       string  `json:"VideoRangeType"`
+	ColorTransfer        string  `json:"ColorTransfer"`
+	ColorPrimaries       string  `json:"ColorPrimaries"`
+	ColorSpace           string  `json:"ColorSpace"`
+	SampleRate           int     `json:"SampleRate"`
+	Index                int     `json:"Index"`
+	Type                 string  `json:"Type"` // Video, Audio, Subtitle
+	Codec                string  `json:"Codec"`
+	Language             string  `json:"Language"`
+	DisplayTitle         string  `json:"DisplayTitle"`
+	Title                string  `json:"Title"`
+	IsDefault            bool    `json:"IsDefault"`
+	IsExternal           bool    `json:"IsExternal"`
+	Width                int     `json:"Width"`
+	Height               int     `json:"Height"`
+	BitRate              int     `json:"BitRate"`
+	VideoRange           string  `json:"VideoRange"`
+	BitDepth             int     `json:"BitDepth"`
+	Profile              string  `json:"Profile"`
+	Channels             int     `json:"Channels"`
+	ChannelLayout        string  `json:"ChannelLayout"`
+	RealFrameRate        float64 `json:"RealFrameRate"`
+	AvgFrameRate         float64 `json:"AverageFrameRate"`
 }
 
 func (c *Client) mapItems(ep Endpoint, dtos []rawItemDTO) []MediaItem {
@@ -1062,7 +1151,13 @@ func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 	// Artwork paths routed through local Wails asset middleware (token-free in DOM).
 	if tag := d.ImageTags["Primary"]; tag != "" {
 		item.PrimaryImageURL = artworkURL(ep.ServerID, d.ID, "primary", tag, widthForQuality(480, ep.ImageQuality))
-	} else if d.Type == "Episode" && d.SeriesID != "" && d.SeriesPrimaryImageTag != "" {
+	} else if d.PrimaryImageTag != "" {
+		imageID := d.PrimaryImageItemID
+		if imageID == "" {
+			imageID = d.ID
+		}
+		item.PrimaryImageURL = artworkURL(ep.ServerID, imageID, "primary", d.PrimaryImageTag, widthForQuality(480, ep.ImageQuality))
+	} else if (d.Type == "Episode" || d.Type == "Season") && d.SeriesID != "" && d.SeriesPrimaryImageTag != "" {
 		item.PrimaryImageURL = artworkURL(ep.ServerID, d.SeriesID, "primary", d.SeriesPrimaryImageTag, widthForQuality(480, ep.ImageQuality))
 	}
 	if len(d.BackdropImageTags) > 0 {
@@ -1121,7 +1216,7 @@ func mapMediaSource(ms rawMediaSourceDTO) MediaSourceInfo {
 				v.Width = st.Width
 				v.Height = st.Height
 				v.VideoRange = st.VideoRange
-				v.VideoRangeType = st.VideoRangeType
+				v.VideoRangeType = streamRangeType(st)
 				v.HDRLabel = hdrLabel(st)
 				v.BitDepth = st.BitDepth
 				v.Profile = st.Profile

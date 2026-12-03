@@ -4,6 +4,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -44,15 +45,17 @@ type App struct {
 	play         *playback
 	videoVisible atomic.Bool
 	reporters    sync.WaitGroup
+	reportDone   <-chan struct{} // guarded by playMu; previous session's final check-in
 
-	settingsMu    sync.Mutex
-	serverMu      sync.Mutex
-	lineMu        sync.Mutex
-	lineTests     map[string]map[string]lineSample
-	artworkSem    chan struct{}
-	danmakuMu     sync.Mutex
-	danmakuLoaded danmakuItem
-	danmakuStatus DanmakuMatchStatus
+	settingsMu     sync.Mutex
+	serverMu       sync.Mutex
+	lineMu         sync.Mutex
+	lineTests      map[string]map[string]lineSample
+	artworkSem     chan struct{}
+	artworkPending sync.Map // cache key -> *artworkRequest
+	danmakuMu      sync.Mutex
+	danmakuLoaded  danmakuItem
+	danmakuStatus  DanmakuMatchStatus
 }
 
 type Options struct {
@@ -127,6 +130,7 @@ func (a *App) endpoint(serverID string) (media.Endpoint, error) {
 
 func mediaEndpoint(ep store.ActiveEndpoint) media.Endpoint {
 	return media.Endpoint{
+		APIPrefix: ep.APIPrefix, BackupLine: ep.BackupLine, RemoteServerID: ep.RemoteServerID,
 		ServerType: ep.ServerType, ServerID: ep.ServerID, ServerName: ep.ServerName,
 		Address: ep.Address, Username: ep.Username, UserID: ep.UserID, AccessToken: ep.AccessToken,
 	}
@@ -176,35 +180,66 @@ func ArtworkMiddleware(a *App, next http.Handler) http.Handler {
 		width = min(max(width, 0), 1920)
 		tag := query.Get("tag")
 		key := strings.Join([]string{ep.ServerID, ep.Address, ep.UserID, parts[1], kind, tag, strconv.Itoa(width)}, "\x00")
-		data, contentType, hit := a.cache.Get(key)
-		if !hit {
-			var release func()
-			if a.artworkSem != nil {
-				select {
-				case a.artworkSem <- struct{}{}:
-					release = func() { <-a.artworkSem }
-				case <-r.Context().Done():
-					return
-				}
-			}
-			data, contentType, err = a.media.FetchArtwork(r.Context(), ep, parts[1], kind, tag, width, 92)
-			if release != nil {
-				release()
-			}
-			if err != nil || len(data) == 0 {
-				http.NotFound(w, r)
-				return
-			}
-			if !strings.HasPrefix(contentType, "image/") {
-				contentType = "application/octet-stream"
-			}
-			if err := a.cache.Put(key, contentType, data); err != nil {
-				a.log("WARN", "cache", "无法写入图片缓存")
-			}
+		data, contentType, err := a.loadArtwork(r.Context(), key, ep, parts[1], kind, tag, width)
+		if err != nil {
+			http.NotFound(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "private, max-age=86400")
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 	})
+}
+
+type artworkRequest struct {
+	done        chan struct{}
+	data        []byte
+	contentType string
+	err         error
+}
+
+func (a *App) loadArtwork(ctx context.Context, key string, ep media.Endpoint, itemID, kind, tag string, width int) ([]byte, string, error) {
+	for {
+		if data, ct, ok := a.cache.Get(key); ok {
+			return data, ct, nil
+		}
+		call := &artworkRequest{done: make(chan struct{})}
+		if existing, loaded := a.artworkPending.LoadOrStore(key, call); loaded {
+			other := existing.(*artworkRequest)
+			select {
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			case <-other.done:
+				if errors.Is(other.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return other.data, other.contentType, other.err
+			}
+		}
+		defer func() { a.artworkPending.Delete(key); close(call.done) }()
+		if data, ct, ok := a.cache.Get(key); ok {
+			call.data, call.contentType = data, ct
+			return data, ct, nil
+		}
+		select {
+		case a.artworkSem <- struct{}{}:
+			defer func() { <-a.artworkSem }()
+		case <-ctx.Done():
+			call.err = ctx.Err()
+			return nil, "", call.err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		call.data, call.contentType, call.err = a.media.FetchArtwork(ctx, ep, itemID, kind, tag, width, 92)
+		if call.err == nil && !strings.HasPrefix(call.contentType, "image/") {
+			call.err = errors.New("服务器返回的封面格式无效")
+		}
+		if call.err == nil {
+			if err := a.cache.Put(key, call.contentType, call.data); err != nil {
+				a.log("WARN", "cache", "无法写入图片缓存")
+			}
+		}
+		return call.data, call.contentType, call.err
+	}
 }

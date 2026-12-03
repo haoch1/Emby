@@ -3,8 +3,35 @@ package service
 import (
 	"testing"
 
+	"emby/internal/gateway"
+	"emby/internal/media"
+	"emby/internal/mpv"
 	"emby/internal/store"
 )
+
+func TestExternalSubtitlesLoadOnSelection(t *testing.T) {
+	p := playback{
+		plan: media.PlaybackPlan{PrimarySubIndex: 3, SecondarySubIndex: -1, Subtitles: []media.UpstreamSubtitle{
+			{Index: 3, Title: "English", Format: "srt", External: true}, {Index: 5, Title: "中文", Format: "ass", External: true},
+		}},
+		reg:       gateway.RegisteredSession{RawSubtitleURLs: map[int]string{3: "http://localhost/3", 5: "http://localhost/5"}},
+		subtitles: make(map[int]subtitleTrack),
+	}
+	_, _, _, startup := p.initialTracks()
+	if len(startup) != 1 || startup[0].URL != "http://localhost/3" {
+		t.Fatalf("unexpected startup loads: %+v", startup)
+	}
+	n := mpv.Snapshot{PrimarySubID: 1, Tracks: []mpv.Track{{ID: 1, Type: "sub", Title: gatewayTrackTag + "3", External: true}}}
+	_, menu := p.tracks(n)
+	if len(menu) != 2 || menu[0].ID != 1 || menu[1].ID != -7 || menu[1].EmbyIndex == nil || *menu[1].EmbyIndex != 5 {
+		t.Fatalf("missing deferred subtitle: %+v", menu)
+	}
+	n.Tracks = append(n.Tracks, mpv.Track{ID: 2, Type: "sub", Title: gatewayTrackTag + "5/1", External: true})
+	_, menu = p.tracks(n)
+	if len(menu) != 2 || menu[1].ID != 2 || menu[1].Title != "中文" {
+		t.Fatalf("native track did not replace deferred menu: %+v", menu)
+	}
+}
 
 func TestNativeSubtitleStyleBGOpacity(t *testing.T) {
 	for _, tt := range []struct {
