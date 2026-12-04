@@ -130,6 +130,7 @@ export interface EmbyBackend {
   openDataDir(): Promise<void>;
   getRuntimeLogs(level: string, query: string, limit: number): Promise<LogEntry[]>;
   clearRuntimeLogs(): Promise<void>;
+  getUpdateStatus(): Promise<UpdateStatus>;
   checkForUpdates(): Promise<UpdateStatus>;
   downloadUpdate(): Promise<UpdateStatus>;
   applyUpdateAndRestart(): Promise<void>;

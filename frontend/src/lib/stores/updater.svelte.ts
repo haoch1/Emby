@@ -3,7 +3,7 @@ import { uiStore } from './ui.svelte';
 
 const INITIAL_UPDATE_STATUS: UpdateStatus = {
   state: 'idle',
-  currentVersion: '1.0.0',
+  currentVersion: '',
   latestVersion: '',
   releaseNotes: '',
   percent: 0,
@@ -14,6 +14,17 @@ class UpdaterStore {
   cancelling = $state(false);
   restarting = $state(false);
   private generation = 0;
+
+  async load(): Promise<void> {
+    if (this.status.currentVersion || this.status.state !== 'idle') return;
+    const id = this.generation;
+    try {
+      const next = await emby.getUpdateStatus();
+      if (id === this.generation) this.status = next;
+    } catch (err) {
+      if (id === this.generation) uiStore.showToast(errorMessage(err), 'error');
+    }
+  }
 
   async check(): Promise<void> {
     await this.run('check');

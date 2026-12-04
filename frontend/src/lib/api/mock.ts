@@ -844,6 +844,7 @@ export const mockAdapter: EmbyBackend = {
   openDataDir: async () => { throw Error('数据目录仅在桌面应用中可用'); },
   getRuntimeLogs: async (level, query, limit) => logs.filter(l => (!level || level === 'all' || l.level === level) && l.message.includes(query)).slice(-limit),
   clearRuntimeLogs: async () => { logs = []; },
+  getUpdateStatus: async () => ({ ...update }),
   checkForUpdates: async () => update = { ...update, state: 'upToDate' },
   downloadUpdate: async () => update = { ...update, state: 'upToDate' },
   applyUpdateAndRestart: async () => { throw Error('浏览器预览没有可安装的更新'); },

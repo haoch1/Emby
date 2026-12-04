@@ -60,6 +60,17 @@ func ConfigureUpdates(a *App, app *application.App, repository, version, publicK
 	return nil
 }
 
+// GetUpdateStatus reads the installed version and local updater state without contacting GitHub.
+func (a *App) GetUpdateStatus() (UpdateStatus, error) {
+	u := a.updates
+	if u == nil {
+		return UpdateStatus{}, errors.New("更新器不可用")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.status, nil
+}
+
 func (a *App) CheckForUpdates(ctx context.Context) (UpdateStatus, error) {
 	u := a.updates
 	if u == nil {

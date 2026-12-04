@@ -107,6 +107,7 @@ export const wailsAdapter: EmbyBackend = {
   openDataDir: () => call<void>('OpenDataDir'),
   getRuntimeLogs: (level, query, limit) => call<LogEntry[]>('GetRuntimeLogs', level, query, limit),
   clearRuntimeLogs: () => call<void>('ClearRuntimeLogs'),
+  getUpdateStatus: () => call<UpdateStatus>('GetUpdateStatus'),
   checkForUpdates: () => call<UpdateStatus>('CheckForUpdates'),
   downloadUpdate: () => call<UpdateStatus>('DownloadUpdate'),
   applyUpdateAndRestart: () => call<void>('ApplyUpdateAndRestart'),

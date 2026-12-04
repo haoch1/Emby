@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import appIcon from '../../../../assets/emby.png';
   import { emby, errorMessage, isDemoMode } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
@@ -11,6 +12,7 @@
 
   let status = $derived(updaterStore.status);
   let caps = $derived(playerStore.capabilities);
+  onMount(() => { void updaterStore.load(); });
 
   function versionLabel(v: string) {
     return v.replace(/^v/i, '');
@@ -30,7 +32,7 @@
 <section class="about-hero">
   <img src={appIcon} alt="" width="72" height="72" />
   <h3>Emby</h3>
-  <p class="tnum">v{versionLabel(status.currentVersion || '1.0.0')}</p>
+  {#if status.currentVersion}<p class="tnum">v{versionLabel(status.currentVersion)}</p>{/if}
 </section>
 
 <SettingsSection title="软件更新">
