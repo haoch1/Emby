@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { emby, errorMessage, type DanmakuPreferences, type DanmakuSource } from '../../lib/api';
+  import { errorMessage, type DanmakuPreferences, type DanmakuSource } from '../../lib/api';
   import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { uiStore } from '../../lib/stores/ui.svelte';
   import { parseDanmakuBlockRules } from '../../lib/utils/danmakuDisplay';
@@ -24,7 +24,7 @@
   let blockRules = $derived(parseDanmakuBlockRules(p.blockKeywords));
   let invalidRules = $derived(blockRules.filter((r) => r.error));
 
-  let sources = $state<DanmakuSource[]>([]);
+  let sources = $derived(p.sources);
   let busy = $state(false);
   let loaded = $state(false);
   let error = $state('');
@@ -35,7 +35,7 @@
 
   function set<K extends keyof DanmakuPreferences>(key: K, value: DanmakuPreferences[K]) {
     return preferencesStore
-      .set('danmaku', { ...preferencesStore.prefs.danmaku, [key]: value })
+      .setGroup('danmaku', { [key]: value })
       .catch((err) => uiStore.showToast(errorMessage(err), 'error'));
   }
 
@@ -43,7 +43,7 @@
     busy = true;
     error = '';
     try {
-      sources = (await emby.listDanmakuSources()) ?? [];
+      await preferencesStore.load();
       loaded = true;
     } catch (err) {
       error = errorMessage(err);
@@ -69,8 +69,7 @@
     busy = true;
     error = '';
     try {
-      sources = (await emby.saveDanmakuSources(next)) ?? [];
-      await set('sources', sources);
+      await preferencesStore.setGroup('danmaku', { sources: next });
       editing = null;
       pendingDelete = '';
     } catch (err) {
@@ -188,7 +187,7 @@
 </SettingsSection>
 
 <SettingsSection title="弹弹play v2 弹幕源">
-  {#each sources as source (source.id)}
+  {#each loaded ? sources : [] as source (source.id)}
     <SettingsRow label={source.name} detail={source.address}>
       {#if pendingDelete === source.id}
         <Button variant="subtle" size="sm" pill disabled={busy} onclick={() => (pendingDelete = '')}>

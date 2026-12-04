@@ -16,7 +16,7 @@
     { key: 'offsetSeconds', name: '时间偏移', min: -120, max: 120, step: 0.1, unit: ' s' },
   ] as const;
   function change(patch: Partial<typeof prefs>) {
-    void preferencesStore.set('danmaku', { ...prefs, ...patch }).catch(err => uiStore.showToast(errorMessage(err), 'error'));
+    void preferencesStore.setGroup('danmaku', patch).catch(err => uiStore.showToast(errorMessage(err), 'error'));
   }
 </script>
 

@@ -1,4 +1,5 @@
 import { defaultPreferences, emby, type Preferences, type ThemeMode } from '../api';
+import { toggleHiddenLibrary } from '../utils/libraries';
 
 export type { ThemeMode } from '../api/types';
 
@@ -199,7 +200,9 @@ class PreferencesStore {
   }
 
   private writeTail = Promise.resolve();
+  private initialRead?: Promise<void>;
   private revision = 0;
+  private saving = false;
   private committed = structuredClone(defaultPreferences);
 
   constructor() {
@@ -218,28 +221,45 @@ class PreferencesStore {
     root.style.setProperty('--poster-scale', String(scale));
   }
 
-  async load(): Promise<void> {
-    const revision = this.revision;
-    const prefs = completePreferences(await emby.getPreferences());
-    if (revision === this.revision) {
-      this.committed = prefs;
-      this.prefs = prefs;
-      this.syncDocument();
-    }
+  load(): Promise<void> {
+    return this.initialRead ??= emby.getPreferences().then((prefs) => {
+      this.committed = completePreferences(prefs);
+      if (!this.saving) {
+        this.prefs = this.committed;
+        this.syncDocument();
+      }
+    }).catch((err) => {
+      this.initialRead = undefined;
+      throw err;
+    });
   }
 
   set<K extends keyof Preferences>(key: K, value: Preferences[K]): Promise<void> {
-    return this.patch({ [key]: value } as Partial<Preferences>);
+    return this.edit((base) => ({ ...base, [key]: value }));
   }
 
-  patch(partial: Partial<Preferences>): Promise<void> {
-    this.prefs = completePreferences({ ...this.prefs, ...partial });
-    const snapshot = $state.snapshot(this.prefs);
-    return this.persist(() => emby.savePreferences(snapshot));
+  setGroup<K extends 'subtitle' | 'danmaku' | 'colorPipeline' | 'network'>(key: K, changes: Partial<Preferences[K]>): Promise<void> {
+    return this.edit((base) => ({ ...base, [key]: { ...base[key], ...changes } }));
+  }
+
+  setLibraryHidden(serverId: string, libraryId: string, hidden: boolean): Promise<void> {
+    return this.edit((base) => ({
+      ...base,
+      hiddenLibraryIds: toggleHiddenLibrary(base.hiddenLibraryIds, serverId, libraryId, hidden),
+    }));
+  }
+
+  private edit(apply: (base: Preferences) => Preferences): Promise<void> {
+    this.prefs = apply(this.prefs);
+    return this.persist(async () => {
+      await this.load();
+      return emby.savePreferences($state.snapshot(apply(this.committed)));
+    });
   }
 
   private persist(write: () => Promise<Preferences>): Promise<void> {
     const revision = ++this.revision;
+    this.saving = true;
     this.syncDocument();
     const task = this.writeTail
       .then(async () => {
@@ -247,6 +267,7 @@ class PreferencesStore {
       })
       .finally(() => {
         if (revision === this.revision) {
+          this.saving = false;
           this.prefs = this.committed;
           this.syncDocument();
         }
@@ -270,7 +291,11 @@ class PreferencesStore {
   }
 
   reset(): Promise<void> {
-    return this.persist(() => emby.resetPreferences());
+    this.prefs = structuredClone(defaultPreferences);
+    return this.persist(async () => {
+      await this.load();
+      return emby.resetPreferences();
+    });
   }
 
   buildSubtitleStyleConfig(hudVisible = false) {

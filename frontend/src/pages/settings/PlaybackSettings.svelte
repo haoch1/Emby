@@ -39,7 +39,8 @@
   });
 
   function setColor<K extends keyof ColorPipeline>(key: K, value: ColorPipeline[K]) {
-    void save('colorPipeline', { ...preferencesStore.prefs.colorPipeline, [key]: value });
+    void preferencesStore.setGroup('colorPipeline', { [key]: value })
+      .catch((err) => uiStore.showToast(errorMessage(err), 'error'));
   }
 
   const speedChoices = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3].map(

@@ -40,7 +40,7 @@
 
   function setStyle<K extends keyof SubtitleStyleConfig>(key: K, value: SubtitleStyleConfig[K]) {
     void preferencesStore
-      .set('subtitle', { ...preferencesStore.prefs.subtitle, [key]: value })
+      .setGroup('subtitle', { [key]: value })
       .catch((err) => uiStore.showToast(errorMessage(err), 'error'));
   }
 </script>

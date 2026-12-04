@@ -6,6 +6,7 @@
     step = 1,
     label,
     disabled = false,
+    oninput,
     onchange,
   }: {
     value: number;
@@ -14,6 +15,7 @@
     step?: number;
     label: string;
     disabled?: boolean;
+    oninput: (next: number) => void;
     onchange: (next: number) => void;
   } = $props();
 
@@ -30,7 +32,8 @@
   {value}
   {disabled}
   style:--fill={pct}
-  oninput={(event) => onchange(event.currentTarget.valueAsNumber)}
+  oninput={(event) => oninput(event.currentTarget.valueAsNumber)}
+  onchange={(event) => onchange(event.currentTarget.valueAsNumber)}
 />
 
 <style>

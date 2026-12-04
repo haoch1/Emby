@@ -47,7 +47,7 @@
 
   function set<K extends keyof NetworkPreferences>(key: K, value: NetworkPreferences[K]) {
     void preferencesStore
-      .set('network', { ...preferencesStore.prefs.network, [key]: value })
+      .setGroup('network', { [key]: value })
       .catch((err) => uiStore.showToast(errorMessage(err), 'error'));
   }
 

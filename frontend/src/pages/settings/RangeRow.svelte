@@ -21,12 +21,18 @@
     percent?: boolean;
     onchange: (next: number) => void;
   } = $props();
+
+  let draft = $state<number | null>(null);
+  let displayed = $derived(draft ?? value);
 </script>
 
 <SettingsRow {label}>
-  <Slider {value} {min} {max} {step} {onchange} {label} />
+  <Slider value={displayed} {min} {max} {step} {label}
+    oninput={(next) => { draft = next; }}
+    onchange={(next) => { draft = null; if (next !== value) onchange(next); }}
+  />
   <span class="range-val tnum">
-    {percent ? Math.round(value * 100) + '%' : Number(value.toFixed(2)) + unit}
+    {percent ? Math.round(displayed * 100) + '%' : Number(displayed.toFixed(2)) + unit}
   </span>
 </SettingsRow>
 
