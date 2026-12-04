@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,8 +19,9 @@ import (
 	"emby/internal/netx"
 )
 
-const defaultItemFields = "Overview,Taglines,Genres,MediaSources,ProviderIds,MediaStreams,OriginalTitle,ChildCount"
-const detailItemFields = defaultItemFields + ",People,Chapters"
+// Poster walls and shelves don't need every file version and audio/subtitle track.
+const defaultItemFields = "Overview,Taglines,Genres,OriginalTitle,ChildCount,CommunityRating,CriticRating,Width,Height,VideoCodec,AudioCodec,Container,Size,RealFrameRate,AverageFrameRate"
+const detailItemFields = defaultItemFields + ",ProviderIds,MediaSources,MediaStreams,People,Chapters,Studios,ExternalUrls"
 
 // Endpoint identifies a server URL and decrypted user credentials for API calls.
 type Endpoint struct {
@@ -491,7 +493,20 @@ func (c *Client) SearchPeople(ctx context.Context, ep Endpoint, query string, st
 		"Limit": {strconv.Itoa(min(100, limit))}, "EnableImageTypes": {"Primary"}, "ImageTypeLimit": {"1"}}
 	var dto itemsDTO
 	if err := c.apiGet(ctx, ep, "/Persons", q, &dto); err != nil {
-		return MediaPage{}, err
+		if !missingRoute(err) {
+			return MediaPage{}, err
+		}
+		q.Set("IncludeItemTypes", "Person")
+		q.Set("Recursive", "true")
+		if err := c.userItemsQuery(ctx, ep, q, &dto); err != nil {
+			return MediaPage{}, err
+		}
+	}
+	// Some people index implementations omit Type on person-only responses.
+	for i := range dto.Items {
+		if dto.Items[i].Type == "" {
+			dto.Items[i].Type = "Person"
+		}
 	}
 	return MediaPage{Items: c.mapItems(ep, dto.Items), Total: dto.TotalRecordCount}, nil
 }
@@ -507,9 +522,11 @@ func (c *Client) GetItem(ctx context.Context, ep Endpoint, itemID string) (Media
 
 // getRawItem fetches raw Emby DTO item metadata (used by playback planner too).
 func (c *Client) getRawItem(ctx context.Context, ep Endpoint, itemID string) (rawItemDTO, error) {
-	q := url.Values{"Fields": {detailItemFields}}
+	if strings.TrimSpace(itemID) == "" {
+		return rawItemDTO{}, errors.New("请选择媒体条目")
+	}
 	var raw rawItemDTO
-	err := c.apiGet(ctx, ep, fmt.Sprintf("/Users/%s/Items/%s", url.PathEscape(ep.UserID), url.PathEscape(itemID)), q, &raw)
+	err := c.apiGet(ctx, ep, fmt.Sprintf("/Users/%s/Items/%s", url.PathEscape(ep.UserID), url.PathEscape(itemID)), nil, &raw)
 	return raw, err
 }
 
@@ -544,12 +561,15 @@ func (c *Client) GetEpisodes(ctx context.Context, ep Endpoint, seriesID, seasonI
 
 // GetSimilarItems returns related Movies/Series for itemID.
 func (c *Client) GetSimilarItems(ctx context.Context, ep Endpoint, itemID string, limit int) ([]MediaItem, error) {
+	if strings.TrimSpace(itemID) == "" {
+		return nil, errors.New("请选择媒体条目")
+	}
 	if limit <= 0 {
 		limit = 16
 	}
 	q := url.Values{
 		"UserId": {ep.UserID},
-		"Limit":  {strconv.Itoa(limit)},
+		"Limit":  {strconv.Itoa(min(limit, 100))},
 		"Fields": {defaultItemFields},
 	}
 	var dto itemsDTO
@@ -598,7 +618,8 @@ func (c *Client) playbackInfo(ctx context.Context, ep Endpoint, itemID string, o
 	if err != nil {
 		return dto, "", err
 	}
-	if err := c.apiCall(ctx, ep, http.MethodPost, fmt.Sprintf("/Items/%s/PlaybackInfo", url.PathEscape(itemID)), q, payload, &dto); err != nil {
+	target := base + "/Items/" + url.PathEscape(itemID) + "/PlaybackInfo?" + q.Encode()
+	if err := c.doJSON(ctx, http.MethodPost, target, ep.AccessToken, payload, &dto); err != nil {
 		return dto, "", err
 	}
 	return dto, base, nil
@@ -679,26 +700,14 @@ func (c *Client) SearchRemoteSubtitles(ctx context.Context, ep Endpoint, itemID,
 
 // FetchArtwork fetches image bytes for an Emby item/person directly from upstream.
 func (c *Client) FetchArtwork(ctx context.Context, ep Endpoint, itemID, kind, tag string, maxWidth, quality int) ([]byte, string, error) {
+	imageType, valid := ArtworkImageType(kind)
+	if !valid {
+		return nil, "", errors.New("图片类型无效")
+	}
 	base, err := c.resolvedBase(ctx, ep)
 	if err != nil {
 		return nil, "", err
 	}
-	imageType := "Primary"
-	switch strings.ToLower(kind) {
-	case "backdrop":
-		imageType = "Backdrop"
-	case "logo":
-		imageType = "Logo"
-	case "thumb":
-		imageType = "Thumb"
-	default:
-		if idx, ok := strings.CutPrefix(kind, "chapter-"); ok {
-			if n, err := strconv.Atoi(idx); err == nil && n >= 0 {
-				imageType = "Chapter/" + strconv.Itoa(n)
-			}
-		}
-	}
-
 	u := fmt.Sprintf("%s/Items/%s/Images/%s", base, url.PathEscape(itemID), imageType)
 	q := url.Values{}
 	if tag != "" {
@@ -725,7 +734,7 @@ func (c *Client) FetchArtwork(ctx context.Context, ep Endpoint, itemID, kind, ta
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("artwork status %d", resp.StatusCode)
+		return nil, "", &httpStatusError{Status: resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
 	if err != nil {
@@ -746,6 +755,8 @@ func (c *Client) FetchArtwork(ctx context.Context, ep Endpoint, itemID, kind, ta
 type httpStatusError struct {
 	Status int
 }
+
+func (e *httpStatusError) HTTPStatus() int { return e.Status }
 
 func (e *httpStatusError) Error() string {
 	switch e.Status {
@@ -1022,6 +1033,13 @@ type rawItemDTO struct {
 	Taglines              []string          `json:"Taglines"`
 	ProductionYear        int               `json:"ProductionYear"`
 	Container             string            `json:"Container"`
+	VideoCodec            string            `json:"VideoCodec"`
+	AudioCodec            string            `json:"AudioCodec"`
+	Width                 int               `json:"Width"`
+	Height                int               `json:"Height"`
+	Size                  int64             `json:"Size"`
+	RealFrameRate         float64           `json:"RealFrameRate"`
+	AverageFrameRate      float64           `json:"AverageFrameRate"`
 	CommunityRating       float64           `json:"CommunityRating"`
 	OfficialRating        string            `json:"OfficialRating"`
 	Genres                []string          `json:"Genres"`
@@ -1039,8 +1057,11 @@ type rawItemDTO struct {
 	ParentLogoItemID      string            `json:"ParentLogoItemId"`
 	ParentLogoImageTag    string            `json:"ParentLogoImageTag"`
 	SeriesPrimaryImageTag string            `json:"SeriesPrimaryImageTag"`
+	ScreenshotImageTags   []string          `json:"ScreenshotImageTags"`
+	ExternalURLs          []ExternalURL     `json:"ExternalUrls"`
 	Studios               []struct {
-		Name string `json:"Name"`
+		ID   json.RawMessage `json:"Id"`
+		Name string          `json:"Name"`
 	} `json:"Studios"`
 	People       []rawPersonDTO      `json:"People"`
 	Chapters     []rawChapterDTO     `json:"Chapters"`
@@ -1057,6 +1078,7 @@ type rawPersonDTO struct {
 }
 
 type rawChapterDTO struct {
+	ChapterIndex       *int   `json:"ChapterIndex"`
 	MarkerType         string `json:"MarkerType"`
 	Name               string `json:"Name"`
 	StartPositionTicks int64  `json:"StartPositionTicks"`
@@ -1081,6 +1103,7 @@ type rawMediaSourceDTO struct {
 	Name                 string          `json:"Name"`
 	Path                 string          `json:"Path"`
 	Container            string          `json:"Container"`
+	MimeType             string          `json:"MimeType"`
 	Bitrate              int             `json:"Bitrate"`
 	Size                 int64           `json:"Size"`
 	RunTimeTicks         int64           `json:"RunTimeTicks"`
@@ -1142,15 +1165,26 @@ func isMultiItemContainer(itemType string) bool {
 	}
 }
 
+func primaryArtwork(ep Endpoint, d rawItemDTO) string {
+	id, tag := d.ID, d.ImageTags["Primary"]
+	if tag == "" && d.PrimaryImageTag != "" {
+		id, tag = cmp.Or(d.PrimaryImageItemID, d.ID), d.PrimaryImageTag
+	}
+	if tag == "" && (d.Type == "Episode" || d.Type == "Season") && d.SeriesID != "" {
+		id, tag = d.SeriesID, d.SeriesPrimaryImageTag
+	}
+	if tag == "" {
+		return ""
+	}
+	return artworkURL(ep.ServerID, id, "primary", tag, widthForQuality(480, ep.ImageQuality))
+}
+
 func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 	item := MediaItem{ID: d.ID, ServerID: ep.ServerID, Name: d.Name, OriginalTitle: d.OriginalTitle, Type: d.Type,
 		Overview: d.Overview, Year: d.ProductionYear, PremiereDate: d.PremiereDate, RuntimeTicks: d.RunTimeTicks,
 		CommunityRating: normalizeRating(d.CommunityRating), CriticRating: d.CriticRating, TMDBRating: normalizeRating(d.TMDBRating),
 		IMDbRating: normalizeRating(d.IMDbRating), Genres: nonNilStrings(d.Genres), Taglines: nonNilStrings(d.Taglines),
 		SeriesID: d.SeriesID, SeriesName: d.SeriesName, SeasonID: d.SeasonID, MediaBadges: []string{},
-	}
-	if item.TMDBRating == 0 && d.ProviderIDs.lookup("tmdb") != "" {
-		item.TMDBRating = item.CommunityRating
 	}
 	switch d.Type {
 	case "Season":
@@ -1167,17 +1201,7 @@ func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 		item.IsFavorite = d.UserData.IsFavorite
 	}
 	// Artwork paths routed through local Wails asset middleware (token-free in DOM).
-	if tag := d.ImageTags["Primary"]; tag != "" {
-		item.PrimaryImageURL = artworkURL(ep.ServerID, d.ID, "primary", tag, widthForQuality(480, ep.ImageQuality))
-	} else if d.PrimaryImageTag != "" {
-		imageID := d.PrimaryImageItemID
-		if imageID == "" {
-			imageID = d.ID
-		}
-		item.PrimaryImageURL = artworkURL(ep.ServerID, imageID, "primary", d.PrimaryImageTag, widthForQuality(480, ep.ImageQuality))
-	} else if (d.Type == "Episode" || d.Type == "Season") && d.SeriesID != "" && d.SeriesPrimaryImageTag != "" {
-		item.PrimaryImageURL = artworkURL(ep.ServerID, d.SeriesID, "primary", d.SeriesPrimaryImageTag, widthForQuality(480, ep.ImageQuality))
-	}
+	item.PrimaryImageURL = primaryArtwork(ep, d)
 	if len(d.BackdropImageTags) > 0 {
 		item.BackdropImageURL = artworkURL(ep.ServerID, d.ID, "backdrop", d.BackdropImageTags[0], widthForQuality(1280, ep.ImageQuality))
 	} else if d.ParentBackdropItemID != "" && len(d.ParentBackdropTags) > 0 {
@@ -1203,7 +1227,17 @@ func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 	if len(d.MediaSources) > 0 {
 		source = mergeMediaSource(d.MediaSources[0], d)
 	}
-	version := mapMediaSource(source)
+	version := summarizeMediaSource(source)
+	// Emby can return item-level technical metadata even when streams are omitted.
+	if len(d.MediaSources) <= 1 {
+		version.VideoCodec = cmp.Or(version.VideoCodec, d.VideoCodec)
+		version.AudioCodec = cmp.Or(version.AudioCodec, d.AudioCodec)
+		if version.ResolutionLabel == "" {
+			version.ResolutionLabel = resolutionLabel(d.Width, d.Height)
+		}
+		version.FPS = cmp.Or(version.FPS, max(0, d.RealFrameRate), max(0, d.AverageFrameRate))
+		version.SizeBytes = cmp.Or(version.SizeBytes, d.Size)
+	}
 	item.Container, item.VideoCodec, item.AudioCodec, item.FrameRate = version.Container, version.VideoCodec, version.AudioCodec, version.FPS
 	item.ResolutionLabel, item.HDRLabel, item.FileSizeBytes = version.ResolutionLabel, version.HDRLabel, version.SizeBytes
 	for _, badge := range []string{version.ResolutionLabel, version.HDRLabel} {
@@ -1215,13 +1249,20 @@ func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 }
 
 func mapMediaSource(ms rawMediaSourceDTO) MediaSourceInfo {
+	v := summarizeMediaSource(ms)
+	v.MediaStreams = mapMediaStreams(ms.MediaStreams)
+	return v
+}
+
+// Lists display a source summary. Track selectors also need individual streams.
+func summarizeMediaSource(ms rawMediaSourceDTO) MediaSourceInfo {
 	v := MediaSourceInfo{
 		ID:           ms.ID,
 		Name:         ms.Name,
 		Container:    ms.Container,
 		Bitrate:      ms.Bitrate,
 		SizeBytes:    ms.Size,
-		RuntimeTicks: ms.RunTimeTicks, MediaStreams: mapMediaStreams(ms.MediaStreams),
+		RuntimeTicks: ms.RunTimeTicks,
 	}
 	if v.Name == "" {
 		v.Name = "默认版本"

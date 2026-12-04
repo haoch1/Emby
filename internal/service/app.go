@@ -162,14 +162,9 @@ func ArtworkMiddleware(a *App, next http.Handler) http.Handler {
 			parts[i], _ = url.PathUnescape(raw)
 		}
 		kind := strings.ToLower(parts[2])
-		switch kind {
-		case "primary", "backdrop", "thumb", "logo":
-		default:
-			index, chapter := strings.CutPrefix(kind, "chapter-")
-			if n, err := strconv.Atoi(index); !chapter || err != nil || n < 0 {
-				http.NotFound(w, r)
-				return
-			}
+		if _, valid := media.ArtworkImageType(kind); !valid {
+			http.NotFound(w, r)
+			return
 		}
 		ep, err := a.endpoint(parts[0])
 		if err != nil {
@@ -183,7 +178,16 @@ func ArtworkMiddleware(a *App, next http.Handler) http.Handler {
 		key := strings.Join([]string{ep.ServerID, ep.Address, ep.UserID, parts[1], kind, tag, strconv.Itoa(width)}, "\x00")
 		data, contentType, err := a.loadArtwork(r.Context(), key, ep, parts[1], kind, tag, width)
 		if err != nil {
-			http.NotFound(w, r)
+			status := http.StatusBadGateway
+			var upstream interface{ HTTPStatus() int }
+			if errors.As(err, &upstream) && upstream.HTTPStatus() >= 400 && upstream.HTTPStatus() <= 599 {
+				status = upstream.HTTPStatus()
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			if status == http.StatusNotFound || status == http.StatusGone {
+				w.Header().Set("Cache-Control", "private, max-age=30")
+			}
+			http.Error(w, http.StatusText(status), status)
 			return
 		}
 		w.Header().Set("Content-Type", contentType)
@@ -204,9 +208,25 @@ type artworkRequest struct {
 	err         error
 }
 
+func validArtwork(contentType string, data []byte) bool {
+	// Forward native image formats (including AVIF and SVG), but do not keep
+	// a proxy's HTML error page as an immutable, version-tagged image.
+	return strings.HasPrefix(strings.ToLower(contentType), "image/") &&
+		!strings.HasPrefix(http.DetectContentType(data), "text/html")
+}
+
 func (a *App) loadArtwork(ctx context.Context, key string, ep media.Endpoint, itemID, kind, tag string, width int) ([]byte, string, error) {
+	// The full gallery index can omit version tags. Disk entries have no TTL,
+	// so only persist artwork whose URL changes when the image is replaced.
+	cached := func() ([]byte, string, bool) {
+		if tag == "" {
+			return nil, "", false
+		}
+		data, ct, ok := a.cache.Get(key)
+		return data, ct, ok && validArtwork(ct, data)
+	}
 	for {
-		if data, ct, ok := a.cache.Get(key); ok {
+		if data, ct, ok := cached(); ok {
 			return data, ct, nil
 		}
 		call := &artworkRequest{done: make(chan struct{})}
@@ -223,7 +243,7 @@ func (a *App) loadArtwork(ctx context.Context, key string, ep media.Endpoint, it
 			}
 		}
 		defer func() { a.artworkPending.Delete(key); close(call.done) }()
-		if data, ct, ok := a.cache.Get(key); ok {
+		if data, ct, ok := cached(); ok {
 			call.data, call.contentType = data, ct
 			return data, ct, nil
 		}
@@ -237,10 +257,10 @@ func (a *App) loadArtwork(ctx context.Context, key string, ep media.Endpoint, it
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		call.data, call.contentType, call.err = a.media.FetchArtwork(ctx, ep, itemID, kind, tag, width, 92)
-		if call.err == nil && !strings.HasPrefix(call.contentType, "image/") {
+		if call.err == nil && !validArtwork(call.contentType, call.data) {
 			call.err = errors.New("服务器返回的封面格式无效")
 		}
-		if call.err == nil {
+		if call.err == nil && tag != "" {
 			if err := a.cache.Put(key, call.contentType, call.data); err != nil {
 				a.log("WARN", "cache", "无法写入图片缓存")
 			}

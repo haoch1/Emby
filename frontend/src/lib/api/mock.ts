@@ -485,6 +485,9 @@ for (const seed of SEEDS) {
   members.set(seed.libraryId, [...(members.get(seed.libraryId) ?? []), seed.id]);
   const detail: MediaDetail = { item, mediaSources: [source, { ...source, id: 'hd', name: '1080p · SDR',
     width: 1920, height: 1080, resolutionLabel: '1080p', hdrLabel: 'SDR', sizeBytes: 4_500_000_000, bitrate: 11_000_000 }],
+    gallery: [{ url: backdrop, type: 'Backdrop' }],
+    studios: seed.studios.map(name => ({ id: 'studio-' + name, name })),
+    externalUrls: seed.id === 'm-bladerunner' ? [{ name: 'IMDb', url: 'https://www.imdb.com/title/tt1856101/' }] : [],
     chapters, seasons: [], similar: [], externalIds: {}, people: seed.cast.map((p, index) => ({
       ...p, id: 'person-' + p.name, primaryImageUrl: makeCastPortraitArt(p.name, index),
     })) };
@@ -585,7 +588,7 @@ function libraries(sid = activeId): LibraryView[] {
     itemCount: members.get(id)?.length ?? 0, backdropImageUrl: libraryItems(id, sid)[0]?.backdropImageUrl,
   }));
 }
-function similar(id: string, limit: number) { return catalog.filter(i => i.id !== id && i.id !== details.get(id)?.item.seriesId).slice(0, limit).map(i => view(i)); }
+function similar(id: string, limit: number) { return serverCatalog().filter(i => i.id !== id && i.id !== details.get(id)?.item.seriesId).slice(0, limit).map(i => view(i)); }
 function detail(id: string): MediaDetail {
   const d = details.get(id);
   if (!d) throw Error('未找到该媒体');
@@ -682,7 +685,8 @@ export const mockAdapter: EmbyBackend = {
     };
   },
   getLibraries: async (serverId?: string) => libraries(serverId || activeId),
-  getLatestShelf: async (_serverId, libraryId) => libraryItems(libraryId),
+  getResumeItems: async serverId => serverResumeItems(serverId).slice(0, 24),
+  getLatestShelf: async (serverId, libraryId) => libraryItems(libraryId, serverId),
   getLibraryItems: async q => {
     const items = libraryItems(q.libraryId).filter(i => (!q.genre || i.genres?.includes(q.genre)) && (!q.year || q.year === i.year)
       && (!q.favorite || i.isFavorite) && (q.played == null || q.played === !!i.played)
@@ -700,11 +704,18 @@ export const mockAdapter: EmbyBackend = {
     return { genres: [...new Set(items.flatMap(i => i.genres ?? []))], years: [...new Set(items.map(i => i.year ?? 0))], types: [...new Set(items.map(i => i.type))] };
   },
   getItemDetail: async id => detail(id),
+  getItemDetailOverview: async id => ({ ...detail(id), seasons: [], similar: [] }),
+  getItemCredits: async id => detail(id).people,
+  getEpisodeDetailForSeason: async id => detail(id),
   getEpisodeDetail: async id => detail(id),
   getSeasons: async id => detail(id).seasons,
   getEpisodes: async (seriesId, seasonId) => [...details.values()].filter(d => d.item.seriesId === seriesId && d.item.seasonId === seasonId).map(d => view(d.item)),
   getSimilarItems: async (id, limit) => similar(id, limit),
-  getPersonItems: async (id, limit) => catalog.filter(i => details.get(i.id)?.people.some(p => p.id === id)).slice(0, limit).map(i => view(i)),
+  getItemGallery: async id => detail(id).gallery,
+  getStudioItems: async (id, limit) => serverCatalog().filter(i => details.get(i.id)?.studios.some(s => s.id === id)).slice(0, limit).map(i => view(i)),
+  getStudioItemsByName: async (name, limit) => serverCatalog().filter(i => details.get(i.id)?.studios.some(s => s.name === name)).slice(0, limit).map(i => view(i)),
+  getPersonItems: async (id, limit) => serverCatalog().filter(i => details.get(i.id)?.people.some(p => p.id === id)).slice(0, limit).map(i => view(i)),
+  getPersonItemsByName: async (name, limit) => serverCatalog().filter(i => details.get(i.id)?.people.some(p => p.name === name)).slice(0, limit).map(i => view(i)),
   searchMedia: async (q, scope, limit) => servers.filter(s => scope === 'all' ? !s.private || s.id === activeId : s.id === (scope || activeId)).map(s => ({
     serverId: s.id, serverName: s.name, items: serverCatalog(s.id).filter(i => [i.name, i.originalTitle].join(' ').toLowerCase().includes(q.trim().toLowerCase())).slice(0, limit).map(i => view(i, s.id)),
   })),

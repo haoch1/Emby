@@ -62,10 +62,8 @@ func (c *Client) GetHomeData(ctx context.Context, ep Endpoint, profile store.Ser
 				}
 				items, err := c.GetLatestItems(runCtx, ep, library.ID, 20)
 				shelfItems[idx], shelfErrs[idx] = items, err
-				if err != nil {
-					if blocksLibraryRequests(err) {
-						cancel()
-					}
+				if blocksLibraryRequests(err) {
+					cancel()
 					return
 				}
 			}
@@ -73,23 +71,23 @@ func (c *Client) GetHomeData(ctx context.Context, ep Endpoint, profile store.Ser
 	}
 	wg.Wait()
 
-	if resumeErr != nil {
-		result.ShelfError = "继续观看加载失败：" + resumeErr.Error()
-		if blocksLibraryRequests(resumeErr) || ctx.Err() != nil {
-			return result, ctx.Err()
-		}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	var shelfErrors []string
+	if resumeErr != nil && !errors.Is(resumeErr, context.Canceled) {
+		shelfErrors = append(shelfErrors, "继续观看加载失败："+resumeErr.Error())
 	} else if resumeItems != nil {
 		result.ContinueWatching = resumeItems
 	}
 
 	seen := make(map[string]bool)
 	for idx, library := range previewLibs {
-		if shelfErrs[idx] != nil {
-			result.ShelfError = library.Name + "最近添加加载失败：" + shelfErrs[idx].Error()
-			break
+		if err := shelfErrs[idx]; err != nil && !errors.Is(err, context.Canceled) {
+			shelfErrors = append(shelfErrors, library.Name+"最近添加加载失败："+err.Error())
 		}
 		if shelfItems[idx] == nil {
-			break
+			continue
 		}
 		items := shelfItems[idx]
 		result.LatestShelves = append(result.LatestShelves, HomeShelf{LibraryID: library.ID, Title: library.Name, Items: items})
@@ -100,6 +98,7 @@ func (c *Client) GetHomeData(ctx context.Context, ep Endpoint, profile store.Ser
 			}
 		}
 	}
+	result.ShelfError = strings.Join(shelfErrors, "；")
 	return result, ctx.Err()
 }
 
@@ -110,37 +109,10 @@ func (c *Client) GetItemDetail(ctx context.Context, ep Endpoint, itemID string) 
 	}
 	// The single-item endpoint does not define a Fields parameter. Some servers
 	// return credits only on the item query that explicitly projects People.
-	var ids []string
-	if len(raw.People) == 0 && (raw.Type == "Movie" || raw.Type == "Series" || raw.Type == "Episode" || raw.Type == "Season") {
-		ids = append(ids, itemID)
-	}
-	if raw.SeriesID != "" && raw.SeriesID != itemID && (raw.Type == "Episode" || raw.Type == "Season") {
-		ids = append(ids, raw.SeriesID)
-	}
 	var creditsErr error
-	if len(ids) > 0 {
-		var projected itemsDTO
-		q := url.Values{"Ids": {strings.Join(ids, ",")}, "Fields": {"People"}, "Limit": {strconv.Itoa(len(ids))}, "EnableImageTypes": {"Primary,Logo"}}
-		creditsErr = c.apiGet(ctx, ep, "/Users/"+url.PathEscape(ep.UserID)+"/Items", q, &projected)
-		var regular []rawPersonDTO
-		for _, item := range projected.Items {
-			switch item.ID {
-			case itemID:
-				if len(raw.People) == 0 {
-					raw.People = item.People
-				}
-			case raw.SeriesID:
-				if tag := item.ImageTags["Logo"]; tag != "" {
-					raw.SeriesLogoImageTag = tag
-				}
-				for _, person := range item.People {
-					if person.Type == "Actor" {
-						regular = append(regular, person)
-					}
-				}
-			}
-		}
-		raw.People = append(raw.People, regular...)
+	switch raw.Type {
+	case "Movie", "Series", "Season", "Episode":
+		creditsErr = c.fillItemCredits(ctx, ep, &raw, itemID, len(raw.People) == 0)
 	}
 	detail := c.mapDetail(ep, raw)
 	if creditsErr != nil {
@@ -163,9 +135,21 @@ func (c *Client) GetItemDetail(ctx context.Context, ep Endpoint, itemID string) 
 	if len(detail.Similar) == 0 && (raw.Type == "Movie" || raw.Type == "Series") {
 		if related, err := c.GetSimilarItems(ctx, ep, itemID, 16); err == nil {
 			detail.Similar = related
+		} else {
+			detail.SimilarError = err.Error()
 		}
 	}
 	return detail, ctx.Err()
+}
+
+// GetItemDetailOverview serves the first paint from a single Emby item request.
+// Credits, season lists, recommendations and the full gallery can load independently.
+func (c *Client) GetItemDetailOverview(ctx context.Context, ep Endpoint, itemID string) (MediaDetail, error) {
+	raw, err := c.getRawItem(ctx, ep, itemID)
+	if err != nil {
+		return MediaDetail{}, err
+	}
+	return c.mapDetail(ep, raw), nil
 }
 
 func blocksLibraryRequests(err error) bool {
@@ -173,26 +157,44 @@ func blocksLibraryRequests(err error) bool {
 	return errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden || status.Status == http.StatusTooManyRequests)
 }
 
-// GetEpisodeDetail serves the track and guest-cast selectors on a series page.
-// The parent detail is already on screen, so a single episode request suffices.
+// GetEpisodeDetail serves the track and cast selectors on a series page.
+// The series credits are already visible. The selected season can have a different cast.
 func (c *Client) GetEpisodeDetail(ctx context.Context, ep Endpoint, itemID string) (MediaDetail, error) {
-	if strings.TrimSpace(itemID) == "" || strings.Contains(itemID, ",") {
+	return c.GetEpisodeDetailForSeason(ctx, ep, itemID, "")
+}
+
+func (c *Client) GetEpisodeDetailForSeason(ctx context.Context, ep Endpoint, itemID, seasonID string) (MediaDetail, error) {
+	itemID, seasonID = strings.TrimSpace(itemID), strings.TrimSpace(seasonID)
+	if itemID == "" || strings.Contains(itemID+seasonID, ",") {
 		return MediaDetail{}, errors.New("剧集 ID 无效")
 	}
 	q := url.Values{"Ids": {itemID}, "Fields": {detailItemFields}, "Limit": {"1"}}
+	if seasonID != "" && seasonID != itemID {
+		q.Set("Ids", itemID+","+seasonID)
+		q.Set("Limit", "2")
+	}
 	var items itemsDTO
-	err := c.apiGet(ctx, ep, "/Users/"+url.PathEscape(ep.UserID)+"/Items", q, &items)
+	err := c.userItemsQuery(ctx, ep, q, &items)
 	if err == nil {
-		for _, item := range items.Items {
-			if item.ID == itemID {
-				return c.mapDetail(ep, item), nil
+		var episode *rawItemDTO
+		var seasonCast []rawPersonDTO
+		for i := range items.Items {
+			row := &items.Items[i]
+			switch row.ID {
+			case itemID:
+				episode = row
+			case seasonID:
+				seasonCast = row.People
 			}
 		}
-	} else {
-		var status *httpStatusError
-		if !errors.As(err, &status) || (status.Status != http.StatusNotFound && status.Status != http.StatusMethodNotAllowed) {
-			return MediaDetail{}, err
+		if episode != nil {
+			if seasonID != "" && episode.SeasonID == seasonID {
+				episode.People = appendCast(episode.People, seasonCast)
+			}
+			return c.mapDetail(ep, *episode), nil
 		}
+	} else if !missingRoute(err) {
+		return MediaDetail{}, err
 	}
 	raw, err := c.getRawItem(ctx, ep, itemID)
 	if err != nil {
@@ -207,7 +209,8 @@ func (c *Client) mapDetail(ep Endpoint, raw rawItemDTO) MediaDetail {
 		chapters = raw.MediaSources[0].Chapters
 	}
 	detail := MediaDetail{Item: c.mapRawItem(ep, raw), MediaSources: []MediaSourceInfo{}, Chapters: mapChapters(ep.ServerID, raw.ID, chapters),
-		People: []PersonInfo{}, Similar: c.mapItems(ep, raw.Similar), Seasons: []MediaItem{}, ExternalIDs: map[string]string{}}
+		People: mapPeople(ep.ServerID, raw.People), Similar: c.mapItems(ep, raw.Similar), Seasons: []MediaItem{}, ExternalIDs: map[string]string{},
+		Studios: itemStudios(raw), Gallery: itemGallery(ep, raw), ExternalURLs: itemExternalURLs(raw.ExternalURLs, raw.ProviderIDs, raw.Type)}
 	for provider, id := range raw.ProviderIDs {
 		detail.ExternalIDs[provider] = id
 	}
@@ -217,25 +220,6 @@ func (c *Client) mapDetail(ep Endpoint, raw rawItemDTO) MediaDetail {
 	if len(detail.MediaSources) == 0 && len(raw.MediaStreams) > 0 {
 		detail.MediaSources = append(detail.MediaSources, mapMediaSource(rawMediaSourceDTO{Container: raw.Container, RunTimeTicks: raw.RunTimeTicks, MediaStreams: raw.MediaStreams}))
 	}
-	seen := make(map[[3]string]bool)
-	for _, person := range raw.People {
-		if strings.TrimSpace(person.Name) == "" {
-			continue
-		}
-		key := [3]string{person.ID, person.Type, person.Role}
-		if key[0] == "" {
-			key[0] = person.Name
-		}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		p := PersonInfo{ID: person.ID, Name: person.Name, Role: person.Role, Type: person.Type}
-		if person.PrimaryImageTag != "" && person.ID != "" {
-			p.PrimaryImageURL = artworkURL(ep.ServerID, person.ID, "primary", person.PrimaryImageTag, 320)
-		}
-		detail.People = append(detail.People, p)
-	}
 	return detail
 }
 
@@ -244,16 +228,7 @@ func (c *Client) GetPersonItems(ctx context.Context, ep Endpoint, personID strin
 	if personID == "" || strings.Contains(personID, ",") {
 		return nil, errors.New("服务器未提供有效的人员 ID")
 	}
-	if limit <= 0 {
-		limit = 40
-	}
-	q := url.Values{"Recursive": {"true"}, "PersonIds": {personID}, "Limit": {strconv.Itoa(min(limit, 100))},
-		"Fields": {defaultItemFields}, "IncludeItemTypes": {"Movie,Series,Episode"}}
-	var dto itemsDTO
-	if err := c.apiGet(ctx, ep, "/Users/"+url.PathEscape(ep.UserID)+"/Items", q, &dto); err != nil {
-		return nil, err
-	}
-	return c.mapItems(ep, dto.Items), nil
+	return c.personWorks(ctx, ep, "PersonIds", personID, limit)
 }
 
 func (c *Client) ResetProgress(ctx context.Context, ep Endpoint, itemID string) error {
@@ -298,15 +273,6 @@ func (ids *providerIDs) UnmarshalJSON(data []byte) error {
 	}
 	*ids = out
 	return nil
-}
-
-func (ids providerIDs) lookup(name string) string {
-	for key, value := range ids {
-		if strings.EqualFold(key, name) {
-			return value
-		}
-	}
-	return ""
 }
 
 func resolutionLabel(width, height int) string {

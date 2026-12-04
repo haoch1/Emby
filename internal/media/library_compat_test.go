@@ -1,18 +1,125 @@
 package media
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"emby/internal/netx"
 	"emby/internal/store"
 )
+
+func TestHomeIsolatesShelfFailures(t *testing.T) {
+	client, ep := libraryFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/u/Views":
+			io.WriteString(w, `{"Items":[{"Id":"a","Name":"A"},{"Id":"b","Name":"B"}]}`)
+		case "/Users/u/Items/Resume":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/Users/u/Items/Latest":
+			if r.URL.Query().Get("ParentId") == "a" {
+				http.NotFound(w, r)
+				return
+			}
+			io.WriteString(w, `[{"Id":"movie","BackdropImageTags":["art"]}]`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	home, err := client.GetHomeData(t.Context(), ep, store.ServerProfile{}, store.Preferences{})
+	if err != nil || len(home.LatestShelves) != 1 || home.LatestShelves[0].LibraryID != "b" || len(home.HeroItems) != 1 ||
+		!strings.Contains(home.ShelfError, "500") || !strings.Contains(home.ShelfError, "404") {
+		t.Fatalf("home = %+v, error = %v", home, err)
+	}
+}
+
+func TestSparseItemSpecsAndChapterIndices(t *testing.T) {
+	client, ep := libraryFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/Users/u/Items/episode" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		io.WriteString(w, `{"Id":"episode","Type":"Episode","People":[{"Name":"Actor"}],
+			"Width":3840,"Height":1600,"Size":9000000000,"VideoCodec":"hevc","AudioCodec":"aac","AverageFrameRate":23.976,
+			"Chapters":[{"MarkerType":"IntroStart"},{"ImageTag":"x","ChapterIndex":0},{"ImageTag":"y","ChapterIndex":6},{"ImageTag":"z"}]}`)
+	})
+	detail, err := client.GetItemDetail(t.Context(), ep, "episode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := detail.Item
+	if item.ResolutionLabel != "4K" || item.VideoCodec != "hevc" || item.AudioCodec != "aac" || item.FrameRate != 23.976 || item.FileSizeBytes != 9000000000 {
+		t.Fatalf("sparse item lost metadata: %+v", item)
+	}
+	chapters := detail.Chapters
+	if len(chapters) != 4 || chapters[0].ImageURL != "" || !strings.Contains(chapters[1].ImageURL, "/chapter-0?") ||
+		!strings.Contains(chapters[2].ImageURL, "/chapter-6?") || !strings.Contains(chapters[3].ImageURL, "/chapter-3?") {
+		t.Fatalf("unexpected chapter images: %+v", chapters)
+	}
+}
+
+func TestHomeKeepsDenialWhenSiblingIsCanceled(t *testing.T) {
+	for _, denied := range []string{"resume", "latest"} {
+		t.Run(denied, func(t *testing.T) {
+			siblingStarted := make(chan struct{})
+			client, ep := libraryFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/Users/u/Views":
+					io.WriteString(w, `{"Items":[{"Id":"a","Name":"A"},{"Id":"b","Name":"B"}]}`)
+				case "/Users/u/Items/Resume", "/Users/u/Items/Latest":
+					if r.URL.Query().Get("ParentId") == "b" {
+						t.Error("requested another shelf after denial")
+						return
+					}
+					if strings.HasSuffix(strings.ToLower(r.URL.Path), denied) {
+						select {
+						case <-siblingStarted:
+							w.WriteHeader(http.StatusForbidden)
+						case <-r.Context().Done():
+						}
+						return
+					}
+					close(siblingStarted)
+					<-r.Context().Done()
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			home, err := client.GetHomeData(ctx, ep, store.ServerProfile{}, store.Preferences{})
+			if err != nil || !strings.Contains(home.ShelfError, "403") || strings.Contains(home.ShelfError, "context canceled") {
+				t.Fatalf("shelf errors = %q, error = %v", home.ShelfError, err)
+			}
+		})
+	}
+}
+
+func BenchmarkMediaCards(b *testing.B) {
+	streams := []rawStreamDTO{
+		{Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, VideoRangeType: "HDR10"},
+		{Type: "Audio", Codec: "aac", Channels: 2},
+	}
+	for index := range 8 {
+		streams = append(streams, rawStreamDTO{Type: "Subtitle", Index: index + 2, Language: "en", DeliveryURL: "/Videos/1/Subtitles/file.vtt?api_key=test"})
+	}
+	items := make([]rawItemDTO, 60)
+	for i := range items {
+		items[i] = rawItemDTO{ID: strconv.Itoa(i), Type: "Movie", MediaStreams: streams}
+	}
+	client := &Client{}
+	b.ReportAllocs()
+	for b.Loop() {
+		client.mapItems(Endpoint{}, items)
+	}
+}
 
 func libraryFixture(t *testing.T, handle http.HandlerFunc) (*Client, Endpoint) {
 	t.Helper()

@@ -156,12 +156,21 @@ export interface ChapterInfo {
   imageUrl?: string;
 }
 
+export interface GalleryImage {
+  url: string;
+  type: string;
+}
+
 export interface MediaDetail {
   item: MediaItem;
   mediaSources: MediaSourceInfo[];
   chapters: ChapterInfo[];
   people: PersonInfo[];
   similar: MediaItem[];
+  similarError?: string;
+  gallery: GalleryImage[];
+  studios: { id: string; name: string }[];
+  externalUrls: { name: string; url: string }[];
   seasons: MediaItem[];
   externalIds: Record<string, string>;
   peopleError?: string;

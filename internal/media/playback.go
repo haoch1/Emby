@@ -67,11 +67,11 @@ func (c *Client) PlanPlayback(ctx context.Context, ep Endpoint, itemID string, o
 	default:
 		return PlaybackPlan{}, errors.New("服务器拒绝了本次播放请求")
 	}
-	picked, err := pickMediaSource(info.MediaSources, opts.ExplicitSourceID)
+	negotiated, err := pickMediaSource(info.MediaSources, opts.ExplicitSourceID)
 	if err != nil {
 		return PlaybackPlan{}, err
 	}
-	picked = mergeMediaSource(picked, item)
+	picked := mergeMediaSource(negotiated, item)
 
 	method := "DirectPlay"
 	if picked.SupportsDirectStream && (!picked.SupportsDirectPlay || picked.DirectStreamURL != "") {
@@ -98,7 +98,8 @@ func (c *Client) PlanPlayback(ctx context.Context, ep Endpoint, itemID string, o
 	if ctx.Err() != nil {
 		return PlaybackPlan{}, ctx.Err()
 	}
-	streams := mapMediaStreams(picked.MediaStreams)
+	version := mapMediaSource(picked)
+	streams := version.MediaStreams
 	primary, secondary := SelectDualSubtitles(streams, opts.PreferredSubLang, opts.PreferredSecondarySubLang)
 	if opts.SubtitleIndex != nil && *opts.SubtitleIndex != -1 {
 		primary = selectTrackIndex(streams, "Subtitle", opts.SubtitleIndex, primary)
@@ -125,21 +126,49 @@ func (c *Client) PlanPlayback(ctx context.Context, ep Endpoint, itemID string, o
 	}
 	audioIndex = selectTrackIndex(streams, "Audio", picked.DefaultAudioIndex, audioIndex)
 	audioIndex = selectTrackIndex(streams, "Audio", opts.AudioIndex, audioIndex)
-	mapped := c.mapRawItem(ep, item)
+	seasonNumber, episodeNumber := 0, 0
 	episodeCode := ""
 	if item.Type == "Episode" {
-		episodeCode = fmt.Sprintf("S%02dE%02d", mapped.SeasonNumber, mapped.EpisodeNumber)
+		seasonNumber, episodeNumber = item.ParentIndexNumber, item.IndexNumber
+		episodeCode = fmt.Sprintf("S%02dE%02d", seasonNumber, episodeNumber)
+	} else if item.Type == "Season" {
+		seasonNumber = item.IndexNumber
 	}
 	return PlaybackPlan{
 		ItemID: itemID, ServerID: ep.ServerID, ItemName: item.Name, SeriesID: item.SeriesID, SeriesName: item.SeriesName,
-		SeasonNumber: mapped.SeasonNumber, EpisodeNumber: mapped.EpisodeNumber, EpisodeCode: episodeCode, PosterURL: mapped.PrimaryImageURL,
+		SeasonNumber: seasonNumber, EpisodeNumber: episodeNumber, EpisodeCode: episodeCode, PosterURL: primaryArtwork(ep, item),
 		MediaSourceID: picked.ID, PlaySessionID: info.PlaySessionID, PlayMethod: method,
-		UpstreamURL: target.String(), IsHLS: strings.EqualFold(path.Ext(target.Path), ".m3u8"), HeaderOrigin: base, Headers: c.AuthHeaders(ep),
-		DurationSeconds: duration, StartSeconds: start, Version: mapMediaSource(picked), Chapters: mapChapters(ep.ServerID, itemID, chapters),
+		UpstreamURL: target.String(), IsHLS: directStreamIsHLS(target.Path, negotiated), HeaderOrigin: base, Headers: c.AuthHeaders(ep),
+		DurationSeconds: duration, StartSeconds: start, Version: version, Chapters: mapChapters(ep.ServerID, itemID, chapters),
 		MediaStreams: streams, AudioTracks: audio, AudioIndex: audioIndex, PrimarySubIndex: primary, SecondarySubIndex: secondary,
 		SkipIntroStart: markers.introStart, SkipIntroEnd: markers.introEnd, SkipOutroStart: markers.outroStart,
 		Subtitles: extractUpstreamSubtitles(base, itemID, picked, primary),
 	}, nil
+}
+
+// Only the chosen direct source describes this response. Emby can also offer an
+// HLS transcoding URL for the very same item while serving the original MP4.
+func directStreamIsHLS(targetPath string, negotiated rawMediaSourceDTO) bool {
+	switch strings.ToLower(path.Ext(targetPath)) {
+	case ".m3u8", ".m3u":
+		return true
+	case "", ".hls":
+		// Opaque CDN routes and Emby's static stream.hls need source metadata.
+	default:
+		return false
+	}
+	for container := range strings.SplitSeq(negotiated.Container, ",") {
+		switch strings.ToLower(strings.TrimSpace(container)) {
+		case "hls", "m3u8", "m3u":
+			return true
+		}
+	}
+	mimeType, _, _ := strings.Cut(negotiated.MimeType, ";")
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/mpegurl", "audio/mpegurl", "audio/x-mpegurl":
+		return true
+	}
+	return false
 }
 
 func selectTrackIndex(streams []MediaStream, kind string, requested *int, fallback int) int {

@@ -134,14 +134,33 @@ type MediaItem struct {
 
 type MediaDetail struct {
 	Item         MediaItem         `json:"item"`
+	Gallery      []GalleryImage    `json:"gallery"`
+	Studios      []StudioInfo      `json:"studios"`
+	ExternalURLs []ExternalURL     `json:"externalUrls"`
 	MediaSources []MediaSourceInfo `json:"mediaSources"`
 	Chapters     []ChapterInfo     `json:"chapters"`
 	People       []PersonInfo      `json:"people"`
 	PeopleError  string            `json:"peopleError,omitempty"`
 	Similar      []MediaItem       `json:"similar"`
+	SimilarError string            `json:"similarError,omitempty"`
 	Seasons      []MediaItem       `json:"seasons"`
 	SeasonsError string            `json:"seasonsError,omitempty"`
 	ExternalIDs  map[string]string `json:"externalIds"`
+}
+
+type GalleryImage struct {
+	URL  string `json:"url"`
+	Type string `json:"type"`
+}
+
+type StudioInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type ExternalURL struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 type LibraryView struct {

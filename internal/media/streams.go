@@ -23,7 +23,11 @@ func mapChapters(serverID, itemID string, raw []rawChapterDTO) []ChapterInfo {
 	for i, ch := range raw {
 		chapter := ChapterInfo{Name: ch.Name, StartTicks: ch.StartPositionTicks}
 		if ch.ImageTag != "" {
-			chapter.ImageURL = artworkURL(serverID, itemID, fmt.Sprintf("chapter-%d", i), ch.ImageTag, 320)
+			index := i
+			if ch.ChapterIndex != nil && *ch.ChapterIndex >= 0 {
+				index = *ch.ChapterIndex
+			}
+			chapter.ImageURL = artworkURL(serverID, itemID, fmt.Sprintf("chapter-%d", index), ch.ImageTag, 320)
 		}
 		if chapter.Name == "" && ch.MarkerType != "" {
 			chapter.Name = ch.MarkerType

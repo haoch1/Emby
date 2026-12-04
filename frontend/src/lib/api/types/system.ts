@@ -8,6 +8,7 @@ import type {
 import type {
   AggregatedSection,
   AggregatedServerGroup,
+  GalleryImage,
   HomeData,
   LibraryFilterOptions,
   LibraryQuery,
@@ -15,6 +16,7 @@ import type {
   MediaDetail,
   MediaItem,
   MediaPage,
+  PersonInfo,
   SearchGroup,
   WatchRecord,
 } from './media';
@@ -82,15 +84,23 @@ export interface EmbyBackend {
   switchServerLine(serverId: string, lineId: string): Promise<ServerProfile>;
   testServerLines(serverId: string): Promise<ServerLineTest[]>;
   getHomeData(): Promise<HomeData>;
+  getResumeItems(serverId: string): Promise<MediaItem[]>;
   getLatestShelf(serverId: string, libraryId: string): Promise<MediaItem[]>;
   getLibraries(serverId?: string): Promise<LibraryView[]>;
   getLibraryItems(query: LibraryQuery): Promise<MediaPage>;
   getLibraryFilters(libraryId: string): Promise<LibraryFilterOptions>;
   getItemDetail(itemId: string): Promise<MediaDetail>;
+  getItemDetailOverview(itemId: string): Promise<MediaDetail>;
+  getItemCredits(itemId: string, seasonId: string, seriesId: string): Promise<PersonInfo[]>;
+  getEpisodeDetailForSeason(itemId: string, seasonId: string): Promise<MediaDetail>;
   getEpisodeDetail(itemId: string): Promise<MediaDetail>;
   getSeasons(seriesId: string): Promise<MediaItem[]>;
   getEpisodes(seriesId: string, seasonId: string): Promise<MediaItem[]>;
   getSimilarItems(itemId: string, limit: number): Promise<MediaItem[]>;
+  getItemGallery(itemId: string): Promise<GalleryImage[]>;
+  getStudioItems(studioId: string, limit: number): Promise<MediaItem[]>;
+  getStudioItemsByName(name: string, limit: number): Promise<MediaItem[]>;
+  getPersonItemsByName(name: string, limit: number): Promise<MediaItem[]>;
   getPersonItems(personId: string, limit: number): Promise<MediaItem[]>;
   searchMedia(query: string, scopeServerId: string, limit: number): Promise<SearchGroup[]>;
   searchPeople(query: string, scopeServerId: string, limit: number): Promise<SearchGroup[]>;

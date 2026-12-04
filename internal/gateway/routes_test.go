@@ -152,6 +152,10 @@ func TestKnownHLSWithoutExtensionOrMIME(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		switch r.URL.Path {
+		case "/Users/u/Items/item":
+			io.WriteString(w, `{"Id":"item","Type":"Movie"}`)
+		case "/Items/item/PlaybackInfo":
+			io.WriteString(w, `{"PlaySessionId":"fixture","MediaSources":[{"Id":"v","Container":"hls","SupportsDirectStream":true,"DirectStreamUrl":"/entry"}]}`)
 		case "/entry":
 			http.Redirect(w, r, "/cdn/manifest", http.StatusFound)
 		case "/cdn/manifest":
@@ -168,7 +172,12 @@ func TestKnownHLSWithoutExtensionOrMIME(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gw.Close()
-	session := gw.Register(media.PlaybackPlan{UpstreamURL: up.URL + "/entry", IsHLS: true}, "off")
+	prefix := ""
+	plan, err := media.NewClient(nil).PlanPlayback(t.Context(), media.Endpoint{Address: up.URL, UserID: "u", APIPrefix: &prefix}, "item", media.PlaybackOptions{})
+	if err != nil || !plan.IsHLS || plan.PlayMethod != "DirectStream" {
+		t.Fatalf("HLS negotiation failed: %+v, %v", plan, err)
+	}
+	session := gw.Register(plan, "off")
 	lines := strings.Split(string(getBody(t, session.StreamURL, http.StatusOK)), "\n")
 	if len(lines) != 3 || !strings.HasPrefix(lines[2], gw.BaseURL()+"/s/") {
 		t.Fatalf("gateway returned unresolved media links: %v", lines)

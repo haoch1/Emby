@@ -38,6 +38,59 @@ func TestPlaybackURLBehindReverseProxy(t *testing.T) {
 	}
 }
 
+func TestPlanPlaybackUsesSingleItemContractAndFreshNegotiation(t *testing.T) {
+	var requests atomic.Int32
+	client, ep := libraryFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch r.URL.Path {
+		case "/Users/u/Items/e":
+			if r.Method != http.MethodGet || r.URL.RawQuery != "" {
+				http.Error(w, "unsupported single-item parameters", http.StatusBadRequest)
+				return
+			}
+			io.WriteString(w, `{"Id":"e","Type":"Episode","SeriesId":"show","ParentIndexNumber":2,"IndexNumber":4,"SeriesPrimaryImageTag":"cover",
+			"UserData":{"PlaybackPositionTicks":120000000},"MediaSources":[{"Id":"v","Container":"mkv","RunTimeTicks":600000000,
+			"MediaStreams":[{"Index":2,"Type":"Audio","Codec":"aac"}]}]}`)
+		case "/Items/e/PlaybackInfo":
+			if r.Method != http.MethodPost || r.URL.Query().Get("UserId") != "u" {
+				t.Errorf("unexpected negotiation %s %s", r.Method, r.URL)
+			}
+			io.WriteString(w, `{"PlaySessionId":"live","MediaSources":[{"Id":"v","SupportsDirectPlay":true}]}`)
+		default:
+			t.Errorf("unexpected startup request %s", r.URL)
+		}
+	})
+	plan, err := client.PlanPlayback(t.Context(), ep, "e", PlaybackOptions{})
+	if err != nil || requests.Load() != 2 || plan.StartSeconds != 12 || plan.PlaySessionID != "live" ||
+		plan.EpisodeCode != "S02E04" || !strings.Contains(plan.PosterURL, "/show/primary?") ||
+		len(plan.MediaStreams) != 1 || len(plan.Version.MediaStreams) != 1 || plan.AudioIndex != 2 {
+		t.Fatalf("unexpected playback plan after %d requests: %+v, %v", requests.Load(), plan, err)
+	}
+}
+
+func TestDirectHLSUsesChosenSourceMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		path, fields string
+		want         bool
+	}{
+		{"/stream", `"Container":"hls,applehttp"`, true},
+		{"/stream.hls", `"Container":"HLS"`, true},
+		{"/stream", `"MimeType":"application/vnd.apple.mpegurl; charset=utf-8"`, true},
+		{"/master.M3U", `"Container":"mkv"`, true},
+		{"/stream.mp4", `"Container":"hls"`, false},
+		{"/stream", `"Container":"mp4","TranscodingSubProtocol":"hls","TranscodingContainer":"hls","TranscodingUrl":"/transcode.m3u8"`, false},
+		{"/stream", `"Protocol":"Http","Path":"/other.m3u8"`, false},
+	} {
+		var source rawMediaSourceDTO
+		if err := json.Unmarshal([]byte("{"+tc.fields+"}"), &source); err != nil {
+			t.Fatal(err)
+		}
+		if got := directStreamIsHLS(tc.path, source); got != tc.want {
+			t.Errorf("direct %s %s: IsHLS=%t, want %t", tc.path, tc.fields, got, tc.want)
+		}
+	}
+}
+
 func TestNegotiatedSubtitleDeliveryFormat(t *testing.T) {
 	const wire = `{"Id":"source","MediaStreams":[
 		{"Type":"Subtitle","Index":1,"Codec":"subrip","DeliveryFormat":"webvtt","DeliveryUrl":"/captions/one"},

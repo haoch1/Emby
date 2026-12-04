@@ -23,6 +23,15 @@ func (a *App) GetHomeData(ctx context.Context) (media.HomeData, error) {
 	return a.media.GetHomeData(ctx, ep, profile, a.store.GetPreferences())
 }
 
+// GetResumeItems lets the desktop render library tiles while resume items are loading.
+func (a *App) GetResumeItems(ctx context.Context, serverID string) ([]media.MediaItem, error) {
+	ep, err := a.endpoint(serverID)
+	if err != nil {
+		return nil, err
+	}
+	return a.media.GetResumeItems(ctx, ep, 24)
+}
+
 func (a *App) GetLibraries(ctx context.Context, serverID string) ([]media.LibraryView, error) {
 	ep, err := a.endpoint(serverID)
 	if err != nil {
@@ -66,6 +75,22 @@ func (a *App) GetItemDetail(ctx context.Context, itemID string) (media.MediaDeta
 	return a.media.GetItemDetail(ctx, ep, itemID)
 }
 
+func (a *App) GetItemCredits(ctx context.Context, itemID, seasonID, seriesID string) ([]media.PersonInfo, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return nil, err
+	}
+	return a.media.GetItemCredits(ctx, ep, itemID, seasonID, seriesID)
+}
+
+func (a *App) GetItemDetailOverview(ctx context.Context, itemID string) (media.MediaDetail, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return media.MediaDetail{}, err
+	}
+	return a.media.GetItemDetailOverview(ctx, ep, itemID)
+}
+
 func (a *App) GetSeasons(ctx context.Context, seriesID string) ([]media.MediaItem, error) {
 	ep, err := a.endpoint("")
 	if err != nil {
@@ -80,6 +105,14 @@ func (a *App) GetEpisodeDetail(ctx context.Context, itemID string) (media.MediaD
 		return media.MediaDetail{}, err
 	}
 	return a.media.GetEpisodeDetail(ctx, ep, itemID)
+}
+
+func (a *App) GetEpisodeDetailForSeason(ctx context.Context, itemID, seasonID string) (media.MediaDetail, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return media.MediaDetail{}, err
+	}
+	return a.media.GetEpisodeDetailForSeason(ctx, ep, itemID, seasonID)
 }
 
 func (a *App) GetEpisodes(ctx context.Context, seriesID, seasonID string) ([]media.MediaItem, error) {
@@ -98,12 +131,44 @@ func (a *App) GetSimilarItems(ctx context.Context, itemID string, limit int) ([]
 	return a.media.GetSimilarItems(ctx, ep, itemID, limit)
 }
 
+func (a *App) GetStudioItems(ctx context.Context, studioID string, limit int) ([]media.MediaItem, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return nil, err
+	}
+	return a.media.GetStudioItems(ctx, ep, studioID, limit)
+}
+
+func (a *App) GetStudioItemsByName(ctx context.Context, name string, limit int) ([]media.MediaItem, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return nil, err
+	}
+	return a.media.GetStudioItemsByName(ctx, ep, name, limit)
+}
+
+func (a *App) GetItemGallery(ctx context.Context, itemID string) ([]media.GalleryImage, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return nil, err
+	}
+	return a.media.GetItemGallery(ctx, ep, itemID)
+}
+
 func (a *App) GetPersonItems(ctx context.Context, personID string, limit int) ([]media.MediaItem, error) {
 	ep, err := a.endpoint("")
 	if err != nil {
 		return nil, err
 	}
 	return a.media.GetPersonItems(ctx, ep, personID, limit)
+}
+
+func (a *App) GetPersonItemsByName(ctx context.Context, name string, limit int) ([]media.MediaItem, error) {
+	ep, err := a.endpoint("")
+	if err != nil {
+		return nil, err
+	}
+	return a.media.GetPersonItemsByName(ctx, ep, name, limit)
 }
 
 func (a *App) SearchMedia(ctx context.Context, query, scopeServerID string, limit int) ([]media.SearchGroup, error) {
