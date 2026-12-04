@@ -579,6 +579,21 @@ func (s *ConfigStore) SaveServerLine(serverID string, line ServerLine, token str
 	})
 }
 
+// AppendServerLines adds discovered candidates in one transaction. It preserves
+// existing names, line-specific credentials, active selection and watch data.
+func (s *ConfigStore) AppendServerLines(serverID string, lines []ServerLine) (ServerProfile, error) {
+	return s.editServer(serverID, func(entry *serverEntry) error {
+		for _, line := range lines {
+			address, err := serverAddress(line.Address)
+			if err != nil {
+				return err
+			}
+			entry.Lines = append(entry.Lines, ServerLine{ID: NewID("line"), Name: line.Name, Address: address})
+		}
+		return nil
+	})
+}
+
 func (s *ConfigStore) SwitchServerLine(serverID, lineID string) (ServerProfile, error) {
 	return s.editServer(serverID, func(entry *serverEntry) error {
 		if _, ok := findLine(entry.Lines, lineID); !ok {

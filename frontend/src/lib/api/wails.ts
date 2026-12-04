@@ -53,6 +53,7 @@ export const wailsAdapter: EmbyBackend = {
   deleteServer: (serverId) => call<void>('DeleteServer', serverId),
   switchServer: (serverId) => call<SessionState>('SwitchServer', serverId),
   listServerLines: (serverId) => call<ServerLine[]>('ListServerLines', serverId),
+  syncServerLines: (serverId) => call<ServerProfile>('SyncServerLines', serverId),
   saveServerLine: (serverId, line) => call<ServerProfile>('SaveServerLine', serverId, line),
   deleteServerLine: (serverId, lineId) => call<ServerProfile>('DeleteServerLine', serverId, lineId),
   switchServerLine: (serverId, lineId) => call<ServerProfile>('SwitchServerLine', serverId, lineId),

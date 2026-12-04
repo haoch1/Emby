@@ -642,6 +642,7 @@ export const mockAdapter: EmbyBackend = {
   },
   switchServer: async id => { server(id); activeId = id; persistServers(); return session(); },
   listServerLines: async id => structuredClone(serverLines(id)),
+  syncServerLines: async id => structuredClone({ ...server(id), lines: serverLines(id) }),
   saveServerLine: async (id, line) => {
     const address = new URL(line.address);
     if (!['http:', 'https:'].includes(address.protocol)) throw Error('地址无效');

@@ -197,6 +197,78 @@ func (a *App) ListServerLines(serverID string) ([]store.ServerLine, error) {
 	return p.Lines, nil
 }
 
+func (a *App) SyncServerLines(ctx context.Context, serverID string) (ServerProfile, error) {
+	p, found := a.store.FindServer(serverID)
+	if !found {
+		return ServerProfile{}, errors.New("服务器不存在")
+	}
+	primary := slices.IndexFunc(p.Lines, func(line store.ServerLine) bool { return line.Primary })
+	if primary < 0 || p.ServerType == "jellyfin" {
+		return ServerProfile{}, errors.New("需要已登录的 Emby 主线路")
+	}
+	ep, err := a.store.ResolveLineEndpoint(serverID, p.Lines[primary].ID)
+	if err != nil {
+		return ServerProfile{}, err
+	}
+	domains, err := a.media.ServerDomains(ctx, ep.Address, ep.AccessToken)
+	if err != nil {
+		return ServerProfile{}, err
+	}
+	a.serverMu.Lock()
+	defer a.serverMu.Unlock()
+	latest, found := a.store.FindServer(serverID)
+	if !found || latest.Address != ep.Address || latest.UserID != ep.UserID || latest.RemoteServerID != ep.RemoteServerID {
+		return ServerProfile{}, errors.New("服务器连接已更改，请重新同步")
+	}
+	seen := make(map[string]bool, len(latest.Lines))
+	for _, line := range latest.Lines {
+		u, _ := url.Parse(line.Address)
+		if u != nil {
+			seen[lineAddressKey(u)] = true
+		}
+	}
+	var additions []store.ServerLine
+	for _, domain := range domains {
+		u, err := url.Parse(strings.TrimSpace(domain.URL))
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			continue
+		}
+		key := lineAddressKey(u)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		name := strings.TrimSpace(domain.Name)
+		if name == "" {
+			name = u.Host
+		}
+		additions = append(additions, store.ServerLine{Name: name, Address: strings.TrimRight(u.String(), "/")})
+	}
+	if len(additions) > 0 {
+		latest, err = a.store.AppendServerLines(serverID, additions)
+		if err != nil {
+			return ServerProfile{}, err
+		}
+	}
+	return a.serverView(latest), nil
+}
+
+func lineAddressKey(address *url.URL) string {
+	u := *address
+	u.Host = strings.ToLower(u.Host)
+	if u.Scheme == "http" {
+		u.Host = strings.TrimSuffix(u.Host, ":80")
+	} else {
+		u.Host = strings.TrimSuffix(u.Host, ":443")
+	}
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if strings.HasSuffix(strings.ToLower(path), "/emby") {
+		path = strings.TrimRight(path[:len(path)-len("/emby")], "/")
+	}
+	return u.Scheme + "://" + u.Host + path
+}
+
 func (a *App) SaveServerLine(ctx context.Context, serverID string, line ServerLine) (ServerProfile, error) {
 	a.serverMu.Lock()
 	defer a.serverMu.Unlock()

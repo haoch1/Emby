@@ -18,6 +18,7 @@
   let testMap = $state<Record<string, ServerLineTest>>({});
   let loading = $state(false);
   let testingAll = $state(false);
+  let syncingServer = $state('');
   let switchingId = $state('');
   let removingId = $state('');
   let showAddForm = $state(false);
@@ -65,6 +66,30 @@
       uiStore.showToast(errorMessage(err), 'error');
     } finally {
       testingAll = false;
+    }
+  }
+
+  async function syncLines() {
+    const sid = uiStore.linePickerServerId;
+    if (!sid || syncingServer) return;
+    syncingServer = sid;
+    errText = '';
+    const knownIds = new Set(lines.map((line) => line.id));
+    try {
+      const updated = await emby.syncServerLines(sid);
+      if (sid !== uiStore.linePickerServerId) return;
+      const next = updated.lines ?? lines;
+      lines = next;
+      sessionStore.servers = sessionStore.servers.map((profile) =>
+        profile.id === sid ? { ...profile, lines: next } : profile,
+      );
+      if (sessionStore.session?.serverId === sid) sessionStore.activeLines = next;
+      const added = next.filter((line) => !knownIds.has(line.id)).length;
+      uiStore.showToast(added ? `已添加 ${added} 条备用线路` : '没有新增线路');
+    } catch (err) {
+      if (sid === uiStore.linePickerServerId) errText = errorMessage(err);
+    } finally {
+      syncingServer = '';
     }
   }
 
@@ -144,11 +169,23 @@
   {/snippet}
 
   {#snippet headerActions()}
+    {#if server && server.serverType !== 'jellyfin'}
+      <Button
+        variant="subtle"
+        size="sm"
+        loading={Boolean(syncingServer)}
+        disabled={loading || testingAll || Boolean(switchingId) || addBusy || Boolean(removingId)}
+        onclick={() => void syncLines()}
+      >
+        {#if !syncingServer}<Icon name="refresh" size={14} />{/if}
+        <span>{syncingServer ? '同步中…' : '同步线路'}</span>
+      </Button>
+    {/if}
     <Button
       variant="subtle"
       size="sm"
       loading={testingAll}
-      disabled={loading}
+      disabled={loading || Boolean(syncingServer)}
       onclick={() => void testAll()}
     >
       {#if !testingAll}
@@ -178,7 +215,7 @@
           <button
             type="button"
             class="lp-row-main"
-            disabled={switchingId === line.id}
+            disabled={switchingId === line.id || Boolean(syncingServer)}
             onclick={() => void pickLine(line.id)}
           >
             <div class="lp-row-top">
@@ -208,6 +245,7 @@
                 type="button"
                 class="lp-del-btn"
                 title="移除线路"
+                disabled={Boolean(syncingServer)}
                 aria-label={`移除 ${line.name}`}
                 onclick={() => void removeLine(line.id)}
               >
@@ -239,7 +277,7 @@
       </div>
     </form>
   {:else}
-    <button type="button" class="lp-add-trigger" onclick={() => (showAddForm = true)}>
+    <button type="button" class="lp-add-trigger" disabled={Boolean(syncingServer)} onclick={() => (showAddForm = true)}>
       <Icon name="plus" size={14} strokeWidth={2.2} />
       <span>添加备用线路</span>
     </button>

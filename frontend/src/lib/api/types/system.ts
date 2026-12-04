@@ -76,6 +76,7 @@ export interface EmbyBackend {
   deleteServer(serverId: string): Promise<void>;
   switchServer(serverId: string): Promise<SessionState>;
   listServerLines(serverId: string): Promise<ServerLine[]>;
+  syncServerLines(serverId: string): Promise<ServerProfile>;
   saveServerLine(serverId: string, line: ServerLine): Promise<ServerProfile>;
   deleteServerLine(serverId: string, lineId: string): Promise<ServerProfile>;
   switchServerLine(serverId: string, lineId: string): Promise<ServerProfile>;

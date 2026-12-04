@@ -26,6 +26,7 @@ export interface ServerProfile {
   address: string;
   username: string;
   serverType?: 'emby' | 'jellyfin';
+  lines?: ServerLine[];
   activeLineId?: string;
   activeLineName?: string;
   latencyMs?: number;
