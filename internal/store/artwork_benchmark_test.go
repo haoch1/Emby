@@ -29,3 +29,25 @@ func BenchmarkArtworkPutWith1000Entries(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkArtworkConcurrentHits(b *testing.B) {
+	cache := NewDiskCache(b.TempDir(), 32)
+	var keys [16]string
+	for i := range keys {
+		keys[i] = fmt.Sprint(i)
+		if err := cache.Put(keys[i], "image/jpeg", make([]byte, 64<<10)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		i := 0
+		for pb.Next() {
+			if _, _, found := cache.Get(keys[i%len(keys)]); !found {
+				b.Error("cached image missing")
+				return
+			}
+			i++
+		}
+	})
+}

@@ -2,6 +2,7 @@
   import type { MediaItem } from '../../lib/api/types';
   import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { mediaTitle, progressPercent } from '../../lib/utils/format';
+  import { cardArtwork } from '../../lib/utils/cardArtwork.svelte';
   import Icon from '../ui/Icon.svelte';
 
   let {
@@ -23,6 +24,7 @@
   const CONTAINER_TYPES = new Set(['Series', 'Season', 'BoxSet', 'Folder', 'Playlist']);
 
   let title = $derived(mediaTitle(item));
+  const cover = cardArtwork(() => [item.primaryImageUrl, item.thumbImageUrl, item.backdropImageUrl], 480);
   let rating = $derived(item.tmdbRating || item.communityRating);
   let pct = $derived(progressPercent(item));
   let isContainer = $derived(CONTAINER_TYPES.has(item.type));
@@ -45,12 +47,13 @@
   data-custom-badge={badge || undefined}
 >
   <div class="poster-frame">
-    {#if item.primaryImageUrl || item.backdropImageUrl}
+    {#if cover.src}
       <img
-        src={item.primaryImageUrl || item.backdropImageUrl}
+        src={cover.src}
         alt=""
         loading={eager ? 'eager' : 'lazy'}
         decoding="async"
+        onerror={cover.onerror}
       />
     {:else}
       <div class="poster-fallback">

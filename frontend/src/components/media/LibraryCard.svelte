@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cardArtwork } from '../../lib/utils/cardArtwork.svelte';
   import type { LibraryView } from '../../lib/api/types';
   import Icon from '../ui/Icon.svelte';
 
@@ -16,13 +17,13 @@
     onclick: () => void;
   } = $props();
 
-  let cover = $derived(library.backdropImageUrl || library.primaryImageUrl || thumbUrl);
+  const cover = cardArtwork(() => [library.backdropImageUrl, library.primaryImageUrl, thumbUrl], 720);
 </script>
 
 <button type="button" class="lib-card" {onclick}>
   <div class="lib-thumb">
-    {#if cover}
-      <img class="lib-bg" src={cover} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" />
+    {#if cover.src}
+      <img class="lib-bg" src={cover.src} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" onerror={cover.onerror} />
     {:else}
       <div class="lib-fallback" aria-hidden="true">
         <Icon name="folder" size={26} strokeWidth={1.7} />

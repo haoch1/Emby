@@ -4,8 +4,47 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
+
+func TestConcurrentArtworkHitsDuringReplacementAndClear(t *testing.T) {
+	cache := NewDiskCache(t.TempDir(), 32)
+	first := bytes.Repeat([]byte("aa"), 4096)
+	second := bytes.Repeat([]byte("bb"), 4096)
+	if err := cache.Put("cover", "image/jpeg", first); err != nil {
+		t.Fatal(err)
+	}
+	var workers sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		workers.Go(func() {
+			<-start
+			for range 100 {
+				data, contentType, ok := cache.Get("cover")
+				if ok && (contentType != "image/jpeg" || !bytes.Equal(data, first) && !bytes.Equal(data, second)) {
+					t.Error("read an incomplete or mixed cached record")
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	for range 4 {
+		if err := cache.Put("cover", "image/jpeg", second); err != nil {
+			t.Error(err)
+		}
+		cache.Clear("artwork")
+		if err := cache.Put("cover", "image/jpeg", first); err != nil {
+			t.Error(err)
+		}
+	}
+	workers.Wait()
+	data, _, ok := cache.Get("cover")
+	if !ok || !bytes.Equal(data, first) || cache.Stats().ArtworkFiles != 1 {
+		t.Error("final replacement missing")
+	}
+}
 
 func TestArtworkCacheReplacementEvictionAndClear(t *testing.T) {
 	c := NewDiskCache(t.TempDir(), 32)

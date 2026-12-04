@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cardArtwork } from '../../lib/utils/cardArtwork.svelte';
   import type { MediaItem } from '../../lib/api/types';
   import { episodeCode, mediaTitle, progressPercent, remainingDurationLabel } from '../../lib/utils/format';
   import Icon from '../ui/Icon.svelte';
@@ -28,7 +29,7 @@
           .filter(Boolean)
           .join(' · '),
   );
-  let thumb = $derived(item.thumbImageUrl || item.backdropImageUrl || item.primaryImageUrl);
+  const thumb = cardArtwork(() => [item.thumbImageUrl, item.backdropImageUrl, item.primaryImageUrl], 720);
 </script>
 
 <button
@@ -39,8 +40,8 @@
   onclick={() => onOpen(item)}
 >
   <div class="land-thumb">
-    {#if thumb}
-      <img src={thumb} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" />
+    {#if thumb.src}
+      <img src={thumb.src} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" onerror={thumb.onerror} />
     {:else}
       <div class="land-placeholder" aria-hidden="true"></div>
     {/if}

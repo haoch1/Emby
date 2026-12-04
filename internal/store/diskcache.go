@@ -25,7 +25,7 @@ type cacheMeta struct {
 }
 
 type DiskCache struct {
-	mu           sync.Mutex
+	mu           sync.RWMutex
 	dir          string
 	artworkLimit int64
 	used         int64
@@ -49,8 +49,8 @@ func (c *DiskCache) Configure(artworkLimitMB int) {
 }
 
 func (c *DiskCache) Get(key string) ([]byte, string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	path := c.keyPath(key)
 	payload, err := os.ReadFile(path + ".img")
 	if err != nil {
@@ -100,8 +100,8 @@ func (c *DiskCache) Put(key, contentType string, data []byte) error {
 }
 
 func (c *DiskCache) Stats() CacheStats {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.statsLocked()
 }
 
