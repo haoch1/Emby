@@ -4,18 +4,15 @@
   import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { sessionStore } from '../../lib/stores/session.svelte';
   import { uiStore } from '../../lib/stores/ui.svelte';
-  import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import Icon from '../ui/Icon.svelte';
   import ServerBadge from '../ui/ServerBadge.svelte';
 
   let {
     inPopover = false,
     onSelect,
-    onDelete,
   }: {
     inPopover?: boolean;
     onSelect?: () => void;
-    onDelete?: (server: ServerProfile) => void;
   } = $props();
 
   let gearOpen = $state(false);
@@ -32,20 +29,7 @@
   let rowMenuEl = $state<HTMLDivElement | null>(null);
   let busyId = $state('');
 
-  let pendingDelete = $state<ServerProfile | null>(null);
-  let confirmOpen = $state(false);
-  let deleting = $state(false);
-
-  let visibleServers = $derived.by(() => {
-    const base = preferencesStore.showPrivateServers
-      ? sessionStore.servers
-      : sessionStore.servers.filter((s) => !s.private);
-    if (preferencesStore.serverSortMode === 'lastWatched') {
-      const map = preferencesStore.serverLastUsedAt;
-      return [...base].sort((a, b) => (map[b.id] ?? 0) - (map[a.id] ?? 0));
-    }
-    return base;
-  });
+  let visibleServers = $derived(sessionStore.visibleServers);
 
   let menuServer = $derived(
     menuServerId ? sessionStore.servers.find((s) => s.id === menuServerId) ?? null : null,
@@ -195,7 +179,6 @@
 
   async function selectServer(server: ServerProfile) {
     closeMenus();
-    preferencesStore.touchServerUsed(server.id);
     onSelect?.();
     try {
       await sessionStore.openServer(server.id);
@@ -228,28 +211,8 @@
 
   function requestDelete(server: ServerProfile) {
     closeMenus();
-    if (onDelete) {
-      onDelete(server);
-      return;
-    }
-    pendingDelete = server;
-    confirmOpen = true;
-  }
-
-  async function confirmDelete() {
-    if (!pendingDelete || deleting) return;
-    deleting = true;
-    try {
-      const id = pendingDelete.id;
-      await emby.deleteServer(id);
-      confirmOpen = false;
-      pendingDelete = null;
-      await sessionStore.bootstrap();
-    } catch (err) {
-      uiStore.showToast(errorMessage(err), 'error');
-    } finally {
-      deleting = false;
-    }
+    onSelect?.();
+    uiStore.openDeleteServer(server);
   }
 </script>
 
@@ -664,17 +627,6 @@
     </button>
   </div>
 {/if}
-
-<ConfirmDialog
-  bind:open={confirmOpen}
-  title="删除服务器？"
-  description={`确定要从此设备移除「${pendingDelete?.name ?? ''}」的连接信息吗？`}
-  confirmLabel="删除服务器"
-  danger
-  busy={deleting}
-  onConfirm={() => void confirmDelete()}
-  onCancel={() => (pendingDelete = null)}
-/>
 
 <style>
   .sp-root {

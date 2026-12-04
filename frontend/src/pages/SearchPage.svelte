@@ -36,6 +36,7 @@
   let opening = $state(false);
   let error = $state('');
   let retry = $state(0);
+  let lastRetry = 0;
   let inputRef = $state<HTMLInputElement>();
 
   let visibleServers = $derived(
@@ -105,7 +106,8 @@
     const q = debouncedTerm;
     const scopeId = effectiveScope;
     const rev = sessionStore.dataRevision;
-    void retry;
+    const force = retry !== lastRetry;
+    lastRetry = retry;
     const includePrivate = preferencesStore.showPrivateServers;
     let current = true;
 
@@ -119,7 +121,7 @@
 
     const cacheKey = JSON.stringify([q, scopeId, includePrivate, sessionStore.activeServer?.id, visibleServers.map(s => s.id)]);
     const cached = mediaCache.search.peek(cacheKey);
-    if (cached?.fresh && cached.value.revision === rev) {
+    if (cached?.fresh && cached.value.revision === rev && !force) {
       mediaGroups = cached.value.mediaGroups;
       peopleGroups = cached.value.peopleGroups;
       searching = false;
@@ -534,7 +536,7 @@
           {#if group.people.length}
             <h3>演职人员</h3>
             <div class="people">
-              {#each group.people as p (p.id || p.name)}
+              {#each group.people as p, idx ((p.id || p.name) + ':' + idx)}
                 <CastCard person={p} onclick={() => void openItem(p, group.serverId)} />
               {/each}
             </div>

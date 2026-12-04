@@ -1,7 +1,5 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { errorMessage } from '../../lib/api';
-  import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { uiStore } from '../../lib/stores/ui.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
@@ -31,12 +29,6 @@
 
   let overHero = $derived(transparent && !scrolled);
   let btnVariant = $derived<'overlay' | 'toolbar'>(overHero ? 'overlay' : 'toolbar');
-
-  function expandSidebar() {
-    void preferencesStore
-      .toggleSidebar(false)
-      .catch((err) => uiStore.showToast(errorMessage(err), 'error'));
-  }
 </script>
 
 <header
@@ -51,14 +43,6 @@
         <Icon name="menu" size={16} />
       </IconButton>
     </span>
-
-    {#if preferencesStore.sidebarCollapsed}
-      <span class="desktop-expand-trigger">
-        <IconButton variant={btnVariant} label="展开侧边栏" onclick={expandSidebar}>
-          <Icon name="sidebar" size={16} />
-        </IconButton>
-      </span>
-    {/if}
 
     {#if onBack}
       <IconButton variant={btnVariant} label={backLabel} onclick={onBack}>
@@ -117,8 +101,8 @@
 
   .page-header.transparent.scrolled {
     background: var(--glass-sheen), var(--glass-bg);
-    backdrop-filter: blur(26px) saturate(190%);
-    -webkit-backdrop-filter: blur(26px) saturate(190%);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
     border-bottom-color: var(--glass-border-subtle);
   }
 
@@ -170,17 +154,9 @@
     display: none;
   }
 
-  .desktop-expand-trigger {
-    display: inline-flex;
-  }
-
   @media (max-width: 899px) {
     .mobile-menu-trigger {
       display: inline-flex;
-    }
-
-    .desktop-expand-trigger {
-      display: none;
     }
 
     .page-header {

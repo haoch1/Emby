@@ -18,8 +18,6 @@ export interface TrackInfo {
   selected?: boolean;
 }
 
-export type PlaybackTrackInfo = TrackInfo;
-
 export interface PlaybackCapabilities {
   libmpvAvailable: boolean;
   libmpvVersion: string;

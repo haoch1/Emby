@@ -9,14 +9,12 @@
     item,
     width = 156,
     fluid = false,
-    badge = '',
     eager = false,
     onOpen,
   }: {
     item: MediaItem;
     width?: number;
     fluid?: boolean;
-    badge?: string;
     eager?: boolean;
     onOpen: (item: MediaItem) => void;
   } = $props();
@@ -44,7 +42,6 @@
   class:fluid
   style={fluid ? undefined : `width:calc(${width}px * var(--poster-scale, 1));`}
   onclick={() => onOpen(item)}
-  data-custom-badge={badge || undefined}
 >
   <div class="poster-frame">
     {#if cover.src}

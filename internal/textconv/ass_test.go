@@ -30,4 +30,14 @@ func TestConvertASSRecognizesSSAAndNonstandardColumnOrder(t *testing.T) {
 	if got := ConvertASS(input, "s2t"); got != want {
 		t.Fatalf("unexpected SSA %q", got)
 	}
+	if got := ConvertASS(input, "OFF"); got != input {
+		t.Fatal("uppercase OFF should be a no-op")
+	}
+	var visited []string
+	WalkASSDialogue(input, func(fields []string, columns ASSColumns) {
+		visited = append(visited, fields[columns.Start]+"->"+fields[columns.End]+":"+fields[columns.Text])
+	})
+	if len(visited) != 1 || visited[0] != `0:00:00.25->0:00:02.50:{\fn测试}测试,视频` {
+		t.Fatalf("unexpected WalkASSDialogue result: %v", visited)
+	}
 }

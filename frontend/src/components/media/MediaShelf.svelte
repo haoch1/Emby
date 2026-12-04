@@ -4,19 +4,15 @@
 
   let {
     title = '',
-    subtitle = '',
     actionLabel = '',
     onAction,
-    header,
     headerAction,
     gap = 14,
     children,
   }: {
     title?: string;
-    subtitle?: string;
     actionLabel?: string;
     onAction?: () => void;
-    header?: Snippet;
     headerAction?: Snippet;
     gap?: number;
     children: Snippet;
@@ -53,12 +49,10 @@
 </script>
 
 <section class="media-shelf">
-  {#if header || title || subtitle || headerAction || (actionLabel && onAction)}
+  {#if title || headerAction || (actionLabel && onAction)}
     <header class="shelf-head">
       <div class="shelf-titles">
-        {#if header}
-          {@render header()}
-        {:else if onAction}
+        {#if onAction && !actionLabel}
           <button type="button" class="shelf-title-btn" onclick={onAction}>
             <span class="shelf-title">{title}</span>
             <span class="shelf-title-chevron" aria-hidden="true">
@@ -67,9 +61,6 @@
           </button>
         {:else if title}
           <h2 class="shelf-title">{title}</h2>
-        {/if}
-        {#if subtitle}
-          <span class="shelf-sub">{subtitle}</span>
         {/if}
       </div>
 
@@ -182,11 +173,6 @@
   .shelf-title-btn:hover .shelf-title-chevron {
     color: var(--ink-1);
     transform: translateX(3px);
-  }
-
-  .shelf-sub {
-    font-size: 12px;
-    color: var(--ink-2);
   }
 
   .shelf-controls {

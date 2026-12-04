@@ -22,9 +22,25 @@
   let trigger: HTMLElement | null = null;
   let galleryEl: HTMLElement;
 
+  let lastItemKey = $state('');
+  let itemKey = $derived(`${serverId}:${item.id}`);
+
+  $effect(() => {
+    if (itemKey !== lastItemKey) {
+      lastItemKey = itemKey;
+      all = null;
+      failure = '';
+      failedUrl = '';
+      selectedUrl = '';
+      open = false;
+      busy = false;
+    }
+  });
+
   function thumbnail(src: string) {
-    if (!src.startsWith('/artwork/')) return src;
+    if (!src.startsWith('/artwork/') && !src.startsWith('/api/artwork/')) return src;
     const url = new URL(src, 'https://localhost');
+    if (Number(url.searchParams.get('maxWidth')) <= 480) return src;
     url.searchParams.set('maxWidth', '480');
     return url.pathname + url.search;
   }
@@ -35,16 +51,20 @@
   }
 
   async function loadGallery(force = false) {
+    const key = itemKey;
+    const snapshotInitial = initial;
     if (busy) return;
     busy = true;
     failure = '';
     try {
-      const result = await mediaCache.gallery.load(`${serverId}:${item.id}`, () => emby.getItemGallery(item.id), force);
-      all = result?.length ? result : initial;
+      const result = await mediaCache.gallery.load(key, () => emby.getItemGallery(item.id), force);
+      if (itemKey === key) {
+        all = result?.length ? result : snapshotInitial;
+      }
     } catch (err) {
-      failure = errorMessage(err);
+      if (itemKey === key) failure = errorMessage(err);
     } finally {
-      busy = false;
+      if (itemKey === key) busy = false;
     }
   }
 

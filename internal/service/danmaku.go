@@ -315,12 +315,6 @@ func (a *App) ListDanmakuSources() ([]store.DanmakuSource, error) {
 	return a.store.DanmakuSources(), nil
 }
 
-func (a *App) SaveDanmakuSources(sources []store.DanmakuSource) ([]store.DanmakuSource, error) {
-	a.settingsMu.Lock()
-	defer a.settingsMu.Unlock()
-	return a.store.SaveDanmakuSources(sources)
-}
-
 func numericEpisodeID(raw string) int64 {
 	id, _ := strconv.ParseInt(raw, 10, 64)
 	return id

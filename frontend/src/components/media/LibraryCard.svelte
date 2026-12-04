@@ -6,13 +6,11 @@
   let {
     library,
     thumbUrl = '',
-    count: _count,
     eager = false,
     onclick,
   }: {
     library: LibraryView;
     thumbUrl?: string;
-    count?: number;
     eager?: boolean;
     onclick: () => void;
   } = $props();

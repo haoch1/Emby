@@ -16,6 +16,7 @@ class UiStore {
   toast = $state<ToastMessage | null>(null);
   serverEditor = $state<{ open: boolean; server?: ServerProfile }>({ open: false });
   linePickerServerId = $state('');
+  deleteServerTarget = $state<ServerProfile | null>(null);
   mobileNavOpen = $state(false);
 
   private toastTimer?: ReturnType<typeof setTimeout>;
@@ -72,6 +73,14 @@ class UiStore {
 
   closeLinePicker() {
     this.linePickerServerId = '';
+  }
+
+  openDeleteServer(server: ServerProfile) {
+    this.deleteServerTarget = server;
+  }
+
+  closeDeleteServer() {
+    this.deleteServerTarget = null;
   }
 
   openMobileNav() {

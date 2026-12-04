@@ -8,12 +8,23 @@ import {
   type SessionState,
 } from '../api';
 import { mediaCache } from './mediaCache';
+import { preferencesStore } from './preferences.svelte';
 import { router } from './router.svelte';
 import { uiStore } from './ui.svelte';
 
 class SessionStore {
   session = $state<SessionState | null>(null);
   servers = $state<ServerProfile[]>([]);
+  visibleServers = $derived.by(() => {
+    const base = preferencesStore.showPrivateServers
+      ? this.servers
+      : this.servers.filter((s) => !s.private);
+    if (preferencesStore.serverSortMode === 'lastWatched') {
+      const map = preferencesStore.serverLastUsedAt;
+      return [...base].sort((a, b) => (map[b.id] ?? 0) - (map[a.id] ?? 0));
+    }
+    return base;
+  });
   openedServerId = $derived(router.openedServerId);
   activeServer = $derived(this.servers.find((s) => s.id === this.session?.serverId) ?? null);
   libraries = $state<LibraryView[]>([]);
@@ -55,6 +66,7 @@ class SessionStore {
   }
 
   openServer(id: string): Promise<void> {
+    preferencesStore.touchServerUsed(id);
     const task = this.serverQueue.then(async () => {
       const sameServer = this.session?.serverId === id;
       if (!sameServer) {

@@ -36,6 +36,7 @@
   let loading = $state(false);
   let error = $state('');
   let retry = $state(0);
+  let lastRetry = 0;
   let prefsOpen = $state(false);
   let navigating = $state(false);
 
@@ -68,7 +69,8 @@
     const activeSection = section;
     const includePrivate = preferencesStore.showPrivateServers;
     void sessionStore.dataRevision;
-    void retry;
+    const force = retry !== lastRetry;
+    lastRetry = retry;
 
     if (!sessionStore.servers.length) {
       rawGroups = [];
@@ -82,6 +84,10 @@
     if (cached) {
       rawGroups = cached.value;
       loading = false;
+      if (cached.fresh && !force) {
+        error = '';
+        return;
+      }
     } else {
       rawGroups = [];
       loading = true;
@@ -89,13 +95,14 @@
     error = '';
 
     let current = true;
-    emby
-      .getAggregatedView(activeSection, includePrivate)
-      .then((next) => {
-        if (!current) return;
-        const clean = next ?? [];
-        mediaCache.aggregated.set(cacheKey, clean);
-        rawGroups = clean;
+    mediaCache.aggregated
+      .load(
+        cacheKey,
+        async () => (await emby.getAggregatedView(activeSection, includePrivate)) ?? [],
+        force,
+      )
+      .then((clean) => {
+        if (current) rawGroups = clean;
       })
       .catch((err) => {
         if (current) error = errorMessage(err);

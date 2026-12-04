@@ -3,6 +3,7 @@ package danmaku
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -136,5 +137,36 @@ func TestSearchThreeWayRecallAndLoadFilteredComments(t *testing.T) {
 	}
 	if comments[1].Text != "前方高能名場面" || comments[1].Mode != "top" {
 		t.Fatalf("expected Traditional converted second comment at 22.5s top, got %+v", comments[1])
+	}
+}
+
+func TestLoadCommentsCancellationMidBodyReturnsContextError(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"comments":[`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		<-started
+		cancel()
+	}()
+	_, err := NewClient(nil).LoadComments(ctx, srv.URL, "1", "off", "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on mid-body abort, got %v", err)
 	}
 }

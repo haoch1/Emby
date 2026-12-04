@@ -38,7 +38,7 @@ func ArtworkImageType(kind string) (string, bool) {
 
 func galleryImage(ep Endpoint, id, kind string, index int, tag string) GalleryImage {
 	route := strings.ToLower(kind) + "-" + strconv.Itoa(index)
-	return GalleryImage{URL: artworkURL(ep.ServerID, id, route, tag, widthForQuality(1920, ep.ImageQuality)), Type: kind}
+	return GalleryImage{URL: artworkURL(ep.ServerID, id, route, tag, 1920), Type: kind}
 }
 
 func itemGallery(ep Endpoint, raw rawItemDTO) []GalleryImage {

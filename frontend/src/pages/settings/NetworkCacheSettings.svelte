@@ -256,7 +256,7 @@
         {:else if logBusy && !logs.length}
           <p class="log-empty">正在读取日志…</p>
         {:else}
-          {#each logs as entry}
+          {#each logs as entry, i (`${entry.time}:${entry.scope}:${i}`)}
             <div class="entry">
               <time>{entry.time}</time>
               <b class="level" data-level={entry.level?.toUpperCase()}>{entry.level}</b>

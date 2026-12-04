@@ -3,6 +3,7 @@
   import { fade } from 'svelte/transition';
   import type { MediaItem } from '../../lib/api/types';
   import { preferencesStore } from '../../lib/stores/preferences.svelte';
+  import { cardArtwork } from '../../lib/utils/cardArtwork.svelte';
   import { progressPercent, resolutionTag } from '../../lib/utils/format';
   import Icon from '../ui/Icon.svelte';
   import RatingBadges from '../ui/RatingBadges.svelte';
@@ -28,6 +29,7 @@
 
   let safeIndex = $derived(items.length ? Math.min(index, items.length - 1) : 0);
   let current = $derived(items[safeIndex]);
+  const heroBg = cardArtwork(() => [current?.backdropImageUrl, current?.primaryImageUrl], 1600);
   let qualityTag = $derived(current ? resolutionTag(current) : '');
   let hasResume = $derived(current ? progressPercent(current) > 2 && !current.played : false);
 
@@ -88,14 +90,15 @@
   >
     {#key current.id}
       <div class="hero-slide" in:fade={{ duration: ready ? 340 : 0 }} out:fade={{ duration: 340 }}>
-        {#if current.backdropImageUrl || current.primaryImageUrl}
+        {#if heroBg.src}
           <img
             class="hero-bg"
-            src={current.backdropImageUrl || current.primaryImageUrl}
+            src={heroBg.src}
             alt=""
             loading="eager"
             fetchpriority="high"
             decoding="async"
+            onerror={heroBg.onerror}
           />
         {/if}
         <div class="hero-scrim-left" aria-hidden="true"></div>

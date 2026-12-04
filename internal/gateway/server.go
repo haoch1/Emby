@@ -197,10 +197,11 @@ func (s *Server) handleSessionRoute(w http.ResponseWriter, r *http.Request) {
 
 func requestContext(ctx context.Context, sess *activeSession) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(sess.ctx, cancel)
 	if sess.ctx.Err() != nil {
 		cancel()
+		return ctx, cancel
 	}
+	stop := context.AfterFunc(sess.ctx, cancel)
 	return ctx, func() { stop(); cancel() }
 }
 
@@ -245,9 +246,16 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, sess *activ
 		if err == nil && writer.started {
 			return
 		}
-		s.netMgr.Redirects().Invalidate(sess.plan.UpstreamURL)
+		// A seek or playback close cancels the local request context; keep the
+		// cached 302 target valid so the replacement seek hits it immediately.
+		if r.Context().Err() == nil {
+			s.netMgr.Redirects().Invalidate(sess.plan.UpstreamURL)
+		}
 		if writer.started {
 			panic(http.ErrAbortHandler)
+		}
+		if r.Context().Err() != nil {
+			return
 		}
 		if !errors.Is(err, netx.ErrRangeNotSupported) {
 			http.Error(w, "upstream range unavailable", http.StatusBadGateway)
@@ -265,8 +273,10 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, sess *activ
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		s.netMgr.Redirects().Invalidate(sess.plan.UpstreamURL)
-		http.Error(w, "upstream unavailable", http.StatusBadGateway)
+		if r.Context().Err() == nil {
+			s.netMgr.Redirects().Invalidate(sess.plan.UpstreamURL)
+			http.Error(w, "upstream unavailable", http.StatusBadGateway)
+		}
 		return
 	}
 	defer resp.Body.Close()
@@ -356,6 +366,13 @@ func copyRequestRange(dst, src http.Header) {
 	}
 }
 
+var copyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 64<<10)
+		return &buf
+	},
+}
+
 func forwardResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, body io.Reader) {
 	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Content-Encoding", "Accept-Ranges", "ETag", "Cache-Control", "Last-Modified", "Retry-After"} {
 		if values := resp.Header.Values(key); len(values) > 0 {
@@ -364,7 +381,9 @@ func forwardResponse(w http.ResponseWriter, r *http.Request, resp *http.Response
 	}
 	w.WriteHeader(resp.StatusCode)
 	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, body)
+		buf := copyBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(w, body, *buf)
+		copyBufPool.Put(buf)
 	}
 }
 

@@ -38,7 +38,7 @@ export function episodeDetail(item: MediaItem): string {
   return [label, distinctTitle ? item.name : ''].filter(Boolean).join(' · ');
 }
 
-export function minutesFromTicks(ticks?: number): number {
+function minutesFromTicks(ticks?: number): number {
   if (!ticks || ticks <= 0) return 0;
   return Math.max(1, Math.round(ticks / TICKS_PER_SECOND / 60));
 }
@@ -93,14 +93,6 @@ export function progressPercent(
   return 0;
 }
 
-export function isPlayable(item: Pick<MediaItem, 'type'>): boolean {
-  return ['Movie', 'Video', 'Episode', 'MusicVideo', 'Trailer'].includes(item.type);
-}
-
-export function yearRangeLabel(item: Pick<MediaItem, 'year'>): string {
-  return item.year ? String(item.year) : '';
-}
-
 export function formatDateCN(iso?: string, fallbackYear?: number): string {
   if (iso) {
     const parsed = new Date(iso);
@@ -121,11 +113,6 @@ export function formatBytes(bytes?: number): string {
     idx++;
   }
   return idx >= 2 ? `${val.toFixed(2)} ${units[idx]}` : `${Math.round(val)} ${units[idx]}`;
-}
-
-export function formatSpeed(bps?: number): string {
-  if (!bps || bps <= 0) return '0 B/s';
-  return `${formatBytes(bps)}/s`;
 }
 
 export function formatBitrate(bps?: number): string {
@@ -200,36 +187,6 @@ export function formatChannelsLabel(channels?: number, layout?: string): string 
   if (channels === 6) return '5.1';
   if (channels === 2) return '2.0';
   return `${channels}ch`;
-}
-
-export function relativeTimeCN(iso?: string): string {
-  if (!iso) return '';
-  const ts = new Date(iso).getTime();
-  if (Number.isNaN(ts)) return iso;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins} 分钟前`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return '昨天';
-  if (days < 30) return `${days} 天前`;
-  return formatDateCN(iso);
-}
-
-export function itemKindLabel(type: string): string {
-  const labels: Record<string, string> = {
-    Movie: '电影',
-    Series: '剧集',
-    Episode: '单集',
-    Season: '季',
-    MusicVideo: '音乐视频',
-    BoxSet: '合集',
-    Video: '视频',
-    CollectionFolder: '媒体库',
-  };
-  return labels[type] ?? (type || '媒体');
 }
 
 export function localizePersonRole(person: Pick<PersonInfo, 'role' | 'type'>): string {

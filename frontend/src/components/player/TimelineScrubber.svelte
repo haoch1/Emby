@@ -20,7 +20,6 @@
     bufferedSeconds?: number;
     chapters?: ChapterInfo[];
     markers?: {
-      introStartSeconds?: number;
       introEndSeconds?: number;
       creditsStartSeconds?: number;
     };
@@ -41,6 +40,8 @@
 
   let safeDuration = $derived(duration > 0 ? duration : 0);
   let displayedTime = $derived(isScrubbing ? scrubTime : currentTime);
+  let ariaWholeSec = $derived(Number.isFinite(displayedTime) && displayedTime > 0 ? Math.floor(displayedTime) : 0);
+  let ariaValueText = $derived(formatPlayerClock(ariaWholeSec));
 
   function toPct(sec: number): number {
     if (safeDuration <= 0) return 0;
@@ -53,28 +54,18 @@
 
   let chapterTicks = $derived.by(() => {
     if (!showChapterMarkers || safeDuration <= 0) return [];
-    const ticks: { sec: number; pct: number; name: string; kind: 'chapter' | 'marker' }[] = [];
+    const ticks: { pct: number; marker: boolean }[] = [];
     for (const ch of chapters) {
       const sec = ch.startTicks / 10_000_000;
       if (sec > 1 && sec < safeDuration - 1) {
-        ticks.push({ sec, pct: toPct(sec), name: ch.name, kind: 'chapter' });
+        ticks.push({ pct: toPct(sec), marker: false });
       }
     }
     if (markers?.introEndSeconds && markers.introEndSeconds > 1 && markers.introEndSeconds < safeDuration - 1) {
-      ticks.push({
-        sec: markers.introEndSeconds,
-        pct: toPct(markers.introEndSeconds),
-        name: '片头结束',
-        kind: 'marker',
-      });
+      ticks.push({ pct: toPct(markers.introEndSeconds), marker: true });
     }
     if (markers?.creditsStartSeconds && markers.creditsStartSeconds > 1 && markers.creditsStartSeconds < safeDuration - 1) {
-      ticks.push({
-        sec: markers.creditsStartSeconds,
-        pct: toPct(markers.creditsStartSeconds),
-        name: '片尾开始',
-        kind: 'marker',
-      });
+      ticks.push({ pct: toPct(markers.creditsStartSeconds), marker: true });
     }
     return ticks;
   });
@@ -197,8 +188,8 @@
   aria-label="播放进度"
   aria-valuemin={0}
   aria-valuemax={Math.round(safeDuration)}
-  aria-valuenow={Math.round(displayedTime)}
-  aria-valuetext={formatPlayerClock(displayedTime)}
+  aria-valuenow={ariaWholeSec}
+  aria-valuetext={ariaValueText}
   onpointerenter={() => (isHovered = true)}
   onpointerleave={() => {
     isHovered = false;
@@ -208,6 +199,7 @@
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
   onpointercancel={handlePointerCancel}
+  onlostpointercapture={handlePointerCancel}
   onkeydown={handleKeydown}
 >
   {#if heatmapPath}
@@ -237,7 +229,7 @@
     {#each chapterTicks as tick, idx (idx)}
       <span
         class="scrubber-tick"
-        class:marker={tick.kind === 'marker'}
+        class:marker={tick.marker}
         style:left={tick.pct + '%'}
       ></span>
     {/each}
@@ -362,8 +354,10 @@
     max-width: 240px;
     padding: 4px 10px;
     border-radius: 999px;
-    background: rgba(12, 13, 18, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: var(--hud-popover-bg);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 0.5px solid var(--hud-border);
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.56);
     color: #ffffff;
     font-size: 11.5px;

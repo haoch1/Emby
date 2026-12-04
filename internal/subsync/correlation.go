@@ -41,8 +41,11 @@ func AlignDual(ctx context.Context, primaryText, primaryFormat, secondaryText, s
 }
 
 func alignDualCues(ctx context.Context, primary, secondary []Cue) (DualSubtitleSyncResult, error) {
-	reference := cueEnvelope(primary, 1, 0, subtitleFrames(primary))
-	fit, err := estimate(ctx, reference, secondary, cinemaScales())
+	primarySpeech := filterSpeech(primary)
+	frames := subtitleFrames(primarySpeech)
+	reference := make([]float64, frames)
+	fillCueEnvelope(reference, primarySpeech, 1, 0)
+	fit, err := estimate(ctx, reference, secondary, cinemaScalesList)
 	if err != nil {
 		return DualSubtitleSyncResult{}, err
 	}
@@ -60,7 +63,9 @@ func alignDualCues(ctx context.Context, primary, secondary []Cue) (DualSubtitleS
 	return result, nil
 }
 
-func cinemaScales() []float64 {
+var cinemaScalesList = buildCinemaScales()
+
+func buildCinemaScales() []float64 {
 	scales := []float64{1}
 	fps := []float64{24000.0 / 1001, 24, 25}
 	for _, from := range fps {
@@ -73,32 +78,51 @@ func cinemaScales() []float64 {
 	return scales
 }
 
-func subtitleFrames(cues []Cue) int {
-	duration := 0.0
+func filterSpeech(cues []Cue) []Cue {
+	speech := make([]Cue, 0, len(cues))
 	for _, cue := range cues {
 		if isSpeech(cue) {
-			duration = max(duration, cue.EndSeconds)
+			speech = append(speech, cue)
 		}
+	}
+	return speech
+}
+
+func subtitleFrames(speechCues []Cue) int {
+	duration := 0.0
+	for _, cue := range speechCues {
+		duration = max(duration, cue.EndSeconds)
 	}
 	return int(math.Ceil(min(maxTimelineSeconds, duration+2) * frameRate))
 }
 
-func cueEnvelope(cues []Cue, scale float64, padding, frames int) []float64 {
-	envelope := make([]float64, frames)
-	for _, cue := range cues {
-		if !isSpeech(cue) {
-			continue
-		}
+func fillCueEnvelope(envelope []float64, speechCues []Cue, scale float64, padding int) {
+	clear(envelope)
+	frames := len(envelope)
+	for _, cue := range speechCues {
 		from := max(0, int(math.Round(cue.StartSeconds*scale*frameRate))+padding)
 		to := min(frames, int(math.Round(cue.EndSeconds*scale*frameRate))+padding)
 		for i := from; i < to; i++ {
 			envelope[i] = 1
 		}
 	}
-	return envelope
 }
 
-type analysisWindow struct{ start, end int }
+type analysisWindow struct {
+	start, end int
+	n, x, varX float64
+}
+
+func makeWindow(reference []float64, start, end int) analysisWindow {
+	var x, xx float64
+	for i := start; i < end; i++ {
+		a := reference[i]
+		x += a
+		xx += a * a
+	}
+	n := float64(end - start)
+	return analysisWindow{start: start, end: end, n: n, x: x, varX: n*xx - x*x}
+}
 
 func speechWindows(reference []float64) ([2]analysisWindow, bool) {
 	first := slices.IndexFunc(reference, func(v float64) bool { return v > .1 })
@@ -112,7 +136,10 @@ func speechWindows(reference []float64) ([2]analysisWindow, bool) {
 	start, end := max(0, first-frameRate), min(len(reference), last+1+frameRate)
 	mid := (start + end) / 2
 	// Compare distant windows so small frame-rate differences have time to accumulate.
-	return [2]analysisWindow{{start, min(mid, start+45*frameRate)}, {max(mid, end-45*frameRate), end}}, true
+	return [2]analysisWindow{
+		makeWindow(reference, start, min(mid, start+45*frameRate)),
+		makeWindow(reference, max(mid, end-45*frameRate), end),
+	}, true
 }
 
 type correlation struct {
@@ -128,24 +155,38 @@ func estimate(ctx context.Context, reference []float64, cues []Cue, scales []flo
 	if !ok || len(cues) == 0 {
 		return fit{scale: 1}, nil
 	}
+	speechCues := filterSpeech(cues)
+	if len(speechCues) == 0 {
+		return fit{scale: 1}, nil
+	}
 	const maxShift = maxOffsetSeconds * frameRate
 	best := correlation{score: -2}
 	bestScale := 1.0
 	baseScore := -2.0
 	confidence := 0.0
 
+	candidate := make([]float64, len(reference)+2*maxShift)
+	prefix := make([]float64, len(candidate)+1)
+	const stride = 4
+	peaks := make([]correlation, 0, 2*maxShift/stride+1)
+
 	for _, scale := range scales {
 		if err := ctx.Err(); err != nil {
 			return fit{}, err
 		}
-		candidate := cueEnvelope(cues, scale, maxShift, len(reference)+2*maxShift)
+		fillCueEnvelope(candidate, speechCues, scale, maxShift)
+		var acc float64
+		prefix[0] = 0
+		for i, v := range candidate {
+			acc += v
+			prefix[i+1] = acc
+		}
 		evaluate := func(shift int) correlation {
-			first := pearson(reference, candidate, windows[0], maxShift-shift)
-			second := pearson(reference, candidate, windows[1], maxShift-shift)
+			first := pearsonBinaryCandidate(reference, candidate, prefix, windows[0], maxShift-shift)
+			second := pearsonBinaryCandidate(reference, candidate, prefix, windows[1], maxShift-shift)
 			return correlation{shift: shift, first: first, second: second, score: .35*(first+second) + .30*min(first, second)}
 		}
-		const stride = 4
-		peaks := make([]correlation, 0, 2*maxShift/stride+1)
+		peaks = peaks[:0]
 		pick := correlation{score: -2}
 		for shift := -maxShift; shift <= maxShift; shift += stride {
 			peak := evaluate(shift)
@@ -189,20 +230,19 @@ func betterPeak(a, b correlation) bool {
 	return a.score > b.score+1e-10 || (math.Abs(a.score-b.score) <= 1e-10 && math.Abs(float64(a.shift)) < math.Abs(float64(b.shift)))
 }
 
-func pearson(reference, candidate []float64, window analysisWindow, delta int) float64 {
-	var x, y, xx, yy, xy float64
-	for i := window.start; i < window.end; i++ {
-		a, b := reference[i], candidate[i+delta]
-		x += a
-		y += b
-		xx += a * a
-		yy += b * b
-		xy += a * b
+func pearsonBinaryCandidate(reference, candidate, prefix []float64, window analysisWindow, delta int) float64 {
+	if window.varX <= 0 {
+		return -1
 	}
-	n := float64(window.end - window.start)
-	variance := (n*xx - x*x) * (n*yy - y*y)
+	y := prefix[window.end+delta] - prefix[window.start+delta]
+	// candidate entries are strictly 0 or 1, so sum(y^2) == sum(y).
+	variance := window.varX * (window.n*y - y*y)
 	if variance <= 1e-9 {
 		return -1
 	}
-	return max(-1, min(1, (n*xy-x*y)/math.Sqrt(variance)))
+	var xy float64
+	for i := window.start; i < window.end; i++ {
+		xy += reference[i] * candidate[i+delta]
+	}
+	return max(-1, min(1, (window.n*xy-window.x*y)/math.Sqrt(variance)))
 }

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { cubicOut } from 'svelte/easing';
   import { fade } from 'svelte/transition';
-  import { errorMessage } from './lib/api';
+  import { emby, errorMessage } from './lib/api';
   import { playerStore } from './lib/stores/player.svelte';
   import { preferencesStore } from './lib/stores/preferences.svelte';
   import { router } from './lib/stores/router.svelte';
@@ -15,6 +15,7 @@
   import ServerEditorModal from './components/shell/ServerEditorModal.svelte';
   import Toast from './components/shell/Toast.svelte';
   import TopNavBar from './components/shell/TopNavBar.svelte';
+  import ConfirmDialog from './components/ui/ConfirmDialog.svelte';
   import AggregatePage from './pages/AggregatePage.svelte';
   import DetailPage from './pages/DetailPage.svelte';
   import FavoritesPage from './pages/FavoritesPage.svelte';
@@ -42,14 +43,16 @@
       playerStore.active ||
       uiStore.serverEditor.open ||
       uiStore.linePickerServerId ||
+      uiStore.deleteServerTarget ||
       uiStore.mobileNavOpen ||
-      e.defaultPrevented
+      e.defaultPrevented ||
+      (typeof document !== 'undefined' && document.querySelector('[role="dialog"]'))
     ) {
       return;
     }
     const editing =
       e.target instanceof Element &&
-      e.target.closest('input,textarea,select,[contenteditable],[role=dialog]');
+      e.target.closest('input,textarea,select,[contenteditable]');
     const key = e.key.toLowerCase();
     const shortcut = e.ctrlKey || e.metaKey;
 
@@ -77,6 +80,22 @@
   let showingHome = $derived(
     !showingOverlay && router.selectedTab === 'home' && Boolean(activeHomeServerId),
   );
+  let deleteBusy = $state(false);
+
+  async function confirmDeleteServer() {
+    const target = uiStore.deleteServerTarget;
+    if (!target || deleteBusy) return;
+    deleteBusy = true;
+    try {
+      await emby.deleteServer(target.id);
+      uiStore.closeDeleteServer();
+      await sessionStore.bootstrap();
+    } catch (err) {
+      uiStore.showToast(errorMessage(err), 'error');
+    } finally {
+      deleteBusy = false;
+    }
+  }
 </script>
 
 <svelte:window onkeydown={handleWindowKeys} />
@@ -151,6 +170,21 @@
 
 <LinePickerModal />
 <ServerEditorModal />
+<ConfirmDialog
+  bind:open={
+    () => Boolean(uiStore.deleteServerTarget),
+    (next) => {
+      if (!next && !deleteBusy) uiStore.closeDeleteServer();
+    }
+  }
+  title="删除服务器？"
+  description={`确定要从此设备移除「${uiStore.deleteServerTarget?.name ?? ''}」的连接信息吗？`}
+  confirmLabel="删除服务器"
+  danger
+  busy={deleteBusy}
+  onConfirm={() => void confirmDeleteServer()}
+  onCancel={() => uiStore.closeDeleteServer()}
+/>
 <Toast />
 
 <style>
@@ -208,8 +242,7 @@
   }
 
   .stage-body.with-top-nav :global(.page-header .window-controls),
-  .stage-body.with-top-nav :global(.page-header .mobile-menu-trigger),
-  .stage-body.with-top-nav :global(.page-header .desktop-expand-trigger) {
+  .stage-body.with-top-nav :global(.page-header .mobile-menu-trigger) {
     display: none;
   }
 

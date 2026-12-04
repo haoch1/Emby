@@ -35,7 +35,6 @@ type Endpoint struct {
 	Username       string
 	UserID         string
 	AccessToken    string
-	ImageQuality   string // "high" | "medium" | "original"
 }
 
 // AuthResult carries server metadata returned on login.
@@ -511,15 +510,6 @@ func (c *Client) SearchPeople(ctx context.Context, ep Endpoint, query string, st
 	return MediaPage{Items: c.mapItems(ep, dto.Items), Total: dto.TotalRecordCount}, nil
 }
 
-// GetItem retrieves full item detail metadata (cast, chapters, media versions).
-func (c *Client) GetItem(ctx context.Context, ep Endpoint, itemID string) (MediaItem, error) {
-	raw, err := c.getRawItem(ctx, ep, itemID)
-	if err != nil {
-		return MediaItem{}, err
-	}
-	return c.mapRawItem(ep, raw), nil
-}
-
 // getRawItem fetches raw Emby DTO item metadata (used by playback planner too).
 func (c *Client) getRawItem(ctx context.Context, ep Endpoint, itemID string) (rawItemDTO, error) {
 	if strings.TrimSpace(itemID) == "" {
@@ -890,6 +880,7 @@ func (c *Client) doJSON(ctx context.Context, method, fullURL, token string, reqB
 		return &httpStatusError{Status: resp.StatusCode}
 	}
 	if out == nil {
+		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
 		return nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
@@ -1176,7 +1167,7 @@ func primaryArtwork(ep Endpoint, d rawItemDTO) string {
 	if tag == "" {
 		return ""
 	}
-	return artworkURL(ep.ServerID, id, "primary", tag, widthForQuality(480, ep.ImageQuality))
+	return artworkURL(ep.ServerID, id, "primary", tag, 480)
 }
 
 func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
@@ -1203,24 +1194,24 @@ func (c *Client) mapRawItem(ep Endpoint, d rawItemDTO) MediaItem {
 	// Artwork paths routed through local Wails asset middleware (token-free in DOM).
 	item.PrimaryImageURL = primaryArtwork(ep, d)
 	if len(d.BackdropImageTags) > 0 {
-		item.BackdropImageURL = artworkURL(ep.ServerID, d.ID, "backdrop", d.BackdropImageTags[0], widthForQuality(1280, ep.ImageQuality))
+		item.BackdropImageURL = artworkURL(ep.ServerID, d.ID, "backdrop", d.BackdropImageTags[0], 1280)
 	} else if d.ParentBackdropItemID != "" && len(d.ParentBackdropTags) > 0 {
-		item.BackdropImageURL = artworkURL(ep.ServerID, d.ParentBackdropItemID, "backdrop", d.ParentBackdropTags[0], widthForQuality(1280, ep.ImageQuality))
+		item.BackdropImageURL = artworkURL(ep.ServerID, d.ParentBackdropItemID, "backdrop", d.ParentBackdropTags[0], 1280)
 	}
 	if tag := d.ImageTags["Logo"]; tag != "" {
-		item.LogoImageURL = artworkURL(ep.ServerID, d.ID, "logo", tag, widthForQuality(560, ep.ImageQuality))
+		item.LogoImageURL = artworkURL(ep.ServerID, d.ID, "logo", tag, 560)
 	} else if d.ParentLogoItemID != "" && d.ParentLogoImageTag != "" {
-		item.LogoImageURL = artworkURL(ep.ServerID, d.ParentLogoItemID, "logo", d.ParentLogoImageTag, widthForQuality(560, ep.ImageQuality))
+		item.LogoImageURL = artworkURL(ep.ServerID, d.ParentLogoItemID, "logo", d.ParentLogoImageTag, 560)
 	} else if d.SeriesID != "" && d.SeriesLogoImageTag != "" {
-		item.LogoImageURL = artworkURL(ep.ServerID, d.SeriesID, "logo", d.SeriesLogoImageTag, widthForQuality(560, ep.ImageQuality))
+		item.LogoImageURL = artworkURL(ep.ServerID, d.SeriesID, "logo", d.SeriesLogoImageTag, 560)
 	}
 
 	if tag := d.ImageTags["Thumb"]; tag != "" {
-		item.ThumbImageURL = artworkURL(ep.ServerID, d.ID, "thumb", tag, widthForQuality(720, ep.ImageQuality))
+		item.ThumbImageURL = artworkURL(ep.ServerID, d.ID, "thumb", tag, 720)
 	} else if d.ParentThumbItemID != "" && d.ParentThumbImageTag != "" {
-		item.ThumbImageURL = artworkURL(ep.ServerID, d.ParentThumbItemID, "thumb", d.ParentThumbImageTag, widthForQuality(720, ep.ImageQuality))
+		item.ThumbImageURL = artworkURL(ep.ServerID, d.ParentThumbItemID, "thumb", d.ParentThumbImageTag, 720)
 	} else if d.SeriesID != "" && d.SeriesThumbImageTag != "" {
-		item.ThumbImageURL = artworkURL(ep.ServerID, d.SeriesID, "thumb", d.SeriesThumbImageTag, widthForQuality(720, ep.ImageQuality))
+		item.ThumbImageURL = artworkURL(ep.ServerID, d.SeriesID, "thumb", d.SeriesThumbImageTag, 720)
 	}
 
 	source := rawMediaSourceDTO{Container: d.Container, MediaStreams: d.MediaStreams}
@@ -1300,29 +1291,27 @@ func summarizeMediaSource(ms rawMediaSourceDTO) MediaSourceInfo {
 }
 
 func artworkURL(serverID, itemID, kind, tag string, maxWidth int) string {
-	q := url.Values{}
-	if tag != "" {
-		q.Set("tag", tag)
-	}
+	var b strings.Builder
+	b.Grow(64)
+	b.WriteString("/artwork/")
+	b.WriteString(url.PathEscape(serverID))
+	b.WriteByte('/')
+	b.WriteString(url.PathEscape(itemID))
+	b.WriteByte('/')
+	b.WriteString(kind)
+	sep := byte('?')
 	if maxWidth > 0 {
-		q.Set("maxWidth", strconv.Itoa(maxWidth))
+		b.WriteByte(sep)
+		b.WriteString("maxWidth=")
+		b.WriteString(strconv.Itoa(maxWidth))
+		sep = '&'
 	}
-	base := fmt.Sprintf("/artwork/%s/%s/%s", url.PathEscape(serverID), url.PathEscape(itemID), kind)
-	if len(q) > 0 {
-		return base + "?" + q.Encode()
+	if tag != "" {
+		b.WriteByte(sep)
+		b.WriteString("tag=")
+		b.WriteString(url.QueryEscape(tag))
 	}
-	return base
-}
-
-func widthForQuality(base int, quality string) int {
-	switch strings.ToLower(strings.TrimSpace(quality)) {
-	case "original":
-		return 0
-	case "medium":
-		return (base * 2) / 3
-	default:
-		return base
-	}
+	return b.String()
 }
 
 func nonNilStrings(in []string) []string {

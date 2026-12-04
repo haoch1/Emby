@@ -23,9 +23,8 @@ type Preferences struct {
 	AutoPlayNext       bool                `json:"autoPlayNext"`
 	SkipIntroOutro     bool                `json:"skipIntroOutro"`
 	Subtitle           SubtitleStyleConfig `json:"subtitle"`
-	Danmaku            DanmakuPreferences  `json:"danmaku"`
-	Network            NetworkPreferences  `json:"network"`
-	UpdateChannel      string              `json:"updateChannel"`
+	Danmaku         DanmakuPreferences  `json:"danmaku"`
+	Network         NetworkPreferences  `json:"network"`
 }
 
 type ColorPipeline struct {
@@ -115,8 +114,7 @@ func DefaultPreferences() Preferences {
 		DefaultSpeed:  1, SeekStepSeconds: 10, AutoPlayNext: true, Subtitle: DefaultSubtitleStyle(),
 		Danmaku: DanmakuPreferences{AutoMatch: true, ZhConvert: "off", Opacity: 0.8, FontSize: 24, Speed: 1, DisplayArea: 0.5, MaxLines: 10, ShowHeatmap: true,
 			Sources: []DanmakuSource{{ID: "dandan-official", Name: "弹弹Play 官方源", Address: "https://api.dandanplay.net/api/v2"}}},
-		Network:       NetworkPreferences{ProxyMode: "system", RedirectCacheEnabled: true, PrefetchConcurrency: 0, ImageCacheLimitMB: 512},
-		UpdateChannel: "stable",
+		Network: NetworkPreferences{ProxyMode: "system", RedirectCacheEnabled: true, PrefetchConcurrency: 0, ImageCacheLimitMB: 512},
 	}
 }
 
@@ -132,7 +130,6 @@ func normalizePreferences(p Preferences) Preferences {
 	fallback := DefaultPreferences()
 	p.Theme = choice(p.Theme, "system", "light", "dark")
 	p.PosterScale = choice(p.PosterScale, "standard", "compact", "large")
-	p.UpdateChannel = choice(p.UpdateChannel, "stable", "prerelease")
 	p.HiddenLibraryIDs = slices.Clone(p.HiddenLibraryIDs)
 	if p.HiddenLibraryIDs == nil {
 		p.HiddenLibraryIDs = []string{}

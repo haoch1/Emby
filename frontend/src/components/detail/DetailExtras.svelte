@@ -3,6 +3,7 @@
   import { openExternal, safeExternalHref } from '../../lib/api/openExternal';
   import { mediaCache } from '../../lib/stores/mediaCache';
   import { uiStore } from '../../lib/stores/ui.svelte';
+  import { mediaKey } from '../../lib/utils/format';
   import MediaShelf from '../media/MediaShelf.svelte';
   import PosterCard from '../media/PosterCard.svelte';
   import ErrorBanner from '../ui/ErrorBanner.svelte';
@@ -57,7 +58,7 @@
   <section aria-label="更多类似">
     {#if similar.length}
       <MediaShelf title="更多类似" gap={15}>
-        {#each similar as related (related.id)}
+        {#each similar as related (mediaKey(related))}
           <PosterCard item={related} onOpen={onOpenItem} />
         {/each}
       </MediaShelf>
@@ -78,7 +79,7 @@
   <section>
     <h2>工作室</h2>
     <div class="entries">
-      {#each studios as studio}
+      {#each studios as studio, idx (studio.id || `${studio.name}:${idx}`)}
         {#if studio.id || !studio.name.includes('|')}
           <button type="button" onclick={() => onOpenStudio(studio)}>{studio.name}</button>
         {:else}
@@ -93,7 +94,7 @@
   <section>
     <h2>外部链接</h2>
     <div class="entries">
-      {#each links as link}
+      {#each links as link, idx (`${link.url}:${idx}`)}
         <a href={link.url} target="_blank" rel="noopener noreferrer" onclick={(event) => {
           event.preventDefault();
           void openExternal(link.url).catch((err) => uiStore.showToast(errorMessage(err), 'error'));

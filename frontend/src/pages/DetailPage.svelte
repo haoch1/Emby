@@ -14,7 +14,7 @@
   import { router } from '../lib/stores/router.svelte';
   import { sessionStore } from '../lib/stores/session.svelte';
   import { uiStore } from '../lib/stores/ui.svelte';
-  import { durationLabel, formatBitrate, formatBytes, formatDateCN } from '../lib/utils/format';
+  import { durationLabel, formatBitrate, formatBytes, formatDateCN, mediaKey } from '../lib/utils/format';
   import DetailHero from '../components/detail/DetailHero.svelte';
   import DetailExtras from '../components/detail/DetailExtras.svelte';
   import EpisodeStrip from '../components/detail/EpisodeStrip.svelte';
@@ -180,6 +180,7 @@
     void seasonRetry;
     seasonError = '';
     if (data?.item.type !== 'Series' || data.seasons?.length) {
+      extraSeasons = [];
       seasonBusy = false;
       return;
     }
@@ -226,7 +227,11 @@
     void reload;
     void sessionStore.dataRevision;
     void episodeRetry;
-    if (!id || !seriesId) return;
+    if (!id || !seriesId) {
+      episodeLoading = false;
+      episodeError = '';
+      return;
+    }
     const epKey = `${sid}:${seriesId}:${id}`;
     let current = true;
     episodeError = '';
@@ -292,7 +297,11 @@
 
   $effect(() => {
     const subject = sheetOpen ? selectedSubject : item.type === 'Person' ? { id: item.id, name: item.name, kind: 'person' as const } : null;
-    if (!subject || (!subject.id && !subject.name)) return;
+    if (!subject || (!subject.id && !subject.name)) {
+      worksBusy = false;
+      worksError = '';
+      return;
+    }
     const sid = currentServerId;
     const cache = subject.kind === 'person' ? mediaCache.personItems : mediaCache.studioItems;
     const pKey = `${sid}:${JSON.stringify([subject.id, subject.id ? '' : subject.name])}`;
@@ -430,8 +439,7 @@
       <IconButton
         variant={scrolled ? 'toolbar' : 'overlay'}
         label="服务器首页"
-        onclick={() =>
-          router.openServerHome(item.serverId || sessionStore.session?.serverId || '')}
+        onclick={() => router.openServerHome(currentServerId)}
       >
         <Icon name="home" size={15} />
       </IconButton>
@@ -462,7 +470,7 @@
               class="popover-item"
               onclick={() => {
                 moreOpen = false;
-                uiStore.openLinePicker(item.serverId);
+                uiStore.openLinePicker(currentServerId);
               }}
             >
               切换服务器线路
@@ -544,7 +552,7 @@
 
       {#if people.length}
         <MediaShelf title="演职人员" gap={15}>
-          {#each people as person}
+          {#each people as person, idx ((person.id || person.name) + ':' + (person.role || '') + ':' + idx)}
             <CastCard {person} onclick={(p) => openSubject(p, 'person')} />
           {/each}
         </MediaShelf>
@@ -552,7 +560,7 @@
 
       {#if episodePeople.length}
         <MediaShelf title="本集演职人员" gap={15}>
-          {#each episodePeople as person}
+          {#each episodePeople as person, idx ((person.id || person.name) + ':' + (person.role || '') + ':' + idx)}
             <CastCard {person} onclick={(p) => openSubject(p, 'person')} />
           {/each}
         </MediaShelf>
@@ -581,7 +589,7 @@
             <StateView kind="error" title="无法读取作品" description={worksError} actionLabel="重试" compact onAction={() => worksRetry++} />
           {:else if works.length}
             <div class="works-grid">
-              {#each works as work (work.id)}
+              {#each works as work (mediaKey(work))}
                 <PosterCard item={work} fluid onOpen={openWork} />
               {/each}
             </div>

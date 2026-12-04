@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -243,6 +244,7 @@ func (c *RedirectCache) walkHops(
 		status := resp.StatusCode
 		contentRange := resp.Header.Get("Content-Range")
 		contentLen := resp.ContentLength
+		_, _ = io.CopyN(io.Discard, resp.Body, 512)
 		resp.Body.Close()
 
 		if isRedirectStatus(status) && loc != "" {

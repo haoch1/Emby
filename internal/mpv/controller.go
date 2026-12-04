@@ -96,6 +96,8 @@ type actor struct {
 	props            map[string]any
 	tracksDirty      bool
 	chaptersDirty    bool
+	telemetryDirty   bool
+	settingsDirty    bool
 	entry, expected  int64
 	triedHW, triedVO bool
 	failure          failureKind
@@ -189,8 +191,6 @@ func (c *Controller) Close() error {
 	return nil
 }
 
-func (c *Controller) Shutdown() error { return c.Close() }
-
 func (c *Controller) dispatch(callback func(Event)) {
 	for {
 		select {
@@ -205,8 +205,9 @@ func (c *Controller) dispatch(callback func(Event)) {
 				break
 			}
 			e := c.pending[0]
-			c.pending[0] = Event{}
-			c.pending = c.pending[1:]
+			copy(c.pending, c.pending[1:])
+			c.pending[len(c.pending)-1] = Event{}
+			c.pending = c.pending[:len(c.pending)-1]
 			c.mu.Unlock()
 			select {
 			case <-c.closing:
@@ -357,7 +358,7 @@ func (a *actor) handle(e backendEvent) (reset bool) {
 			a.failure, a.restarted = noFailure, false
 			a.s.FileLoaded, a.s.FirstFrameReady = false, false
 			clear(a.props)
-			a.tracksDirty, a.chaptersDirty = true, true
+			a.tracksDirty, a.chaptersDirty, a.telemetryDirty, a.settingsDirty = true, true, true, true
 			return false
 		default:
 			a.finish(EndError, errors.New("libmpv stopped with an unknown reason"))
@@ -548,8 +549,9 @@ func (a *actor) subtitleAdded(code int32) {
 	a.subReply, a.subQueue = 0, a.subQueue[1:]
 	if code >= 0 {
 		a.cacheProperty("track-list", a.b.get("track-list"))
+		tracks := parseTracks(a.props["track-list"], 0)
 		var id int
-		for _, track := range parseTracks(a.props["track-list"], 0) {
+		for _, track := range tracks {
 			if track.Type == "sub" && track.ID > a.subBefore && (id == 0 || track.ID < id) {
 				id = track.ID
 			}
@@ -568,7 +570,7 @@ func (a *actor) subtitleAdded(code int32) {
 			default:
 				// Restore explicit selections once external tracks exist. A
 				// single external subtitle file can also add multiple tracks.
-				highest := highestSubtitleID(parseTracks(a.props["track-list"], 0))
+				highest := highestSubtitleID(tracks)
 				for _, name := range []string{"sid", "secondary-sid"} {
 					desired, _ := strconv.Atoi(a.cfg.settings[name])
 					if desired >= id && desired <= highest {

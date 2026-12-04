@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../ui/Icon.svelte';
   import WindowControls from '../shell/WindowControls.svelte';
+  import { trackChromeHover } from './PlayerBottomBar.svelte';
 
   let {
     visible,
@@ -27,22 +28,14 @@
     onTogglePin: () => void;
     onHoverChrome?: (hovering: boolean) => void;
   } = $props();
-
-  function trackHover(node: HTMLElement) {
-    const enter = () => onHoverChrome?.(true);
-    const leave = () => onHoverChrome?.(false);
-    node.addEventListener('pointerenter', enter);
-    node.addEventListener('pointerleave', leave);
-    return {
-      destroy() {
-        node.removeEventListener('pointerenter', enter);
-        node.removeEventListener('pointerleave', leave);
-      },
-    };
-  }
 </script>
 
-<header class="hud-top window-drag tnum" class:visible use:trackHover inert={!visible}>
+<header
+  class="hud-top window-drag tnum"
+  class:visible
+  inert={!visible}
+  use:trackChromeHover={onHoverChrome}
+>
   <div class="top-left">
     <button
       type="button"
@@ -67,6 +60,7 @@
       type="button"
       class="top-icon-btn"
       class:active={statsOpen}
+      aria-pressed={statsOpen}
       aria-label="媒体遥测信息"
       title="媒体遥测 HUD (I)"
       onclick={onToggleTelemetry}
@@ -78,6 +72,7 @@
       type="button"
       class="top-icon-btn"
       class:active={pinned}
+      aria-pressed={pinned}
       aria-label={pinned ? '取消置顶' : '窗口置顶'}
       title={pinned ? '取消窗口置顶' : '窗口置顶'}
       onclick={onTogglePin}
@@ -140,7 +135,8 @@
     place-items: center;
     background: rgba(14, 16, 22, 0.58);
     backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.18);
+    -webkit-backdrop-filter: blur(16px);
+    border: 0.5px solid var(--hud-border);
     color: #FFFFFF;
     transition: background-color 140ms ease, transform 140ms var(--ease-spring);
   }

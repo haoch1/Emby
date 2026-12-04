@@ -24,19 +24,9 @@
         : '跟随系统',
   );
 
-  let railServers = $derived.by(() => {
-    const base = preferencesStore.showPrivateServers
-      ? sessionStore.servers
-      : sessionStore.servers.filter((s) => !s.private);
-    if (preferencesStore.serverSortMode === 'lastWatched') {
-      const map = preferencesStore.serverLastUsedAt;
-      return [...base].sort((a, b) => (map[b.id] ?? 0) - (map[a.id] ?? 0));
-    }
-    return base;
-  });
+  let railServers = $derived(sessionStore.visibleServers);
 
   function openRailServer(server: ServerProfile) {
-    preferencesStore.touchServerUsed(server.id);
     void sessionStore
       .openServer(server.id)
       .catch((err) => uiStore.showToast(errorMessage(err), 'error'));

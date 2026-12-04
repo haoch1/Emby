@@ -195,6 +195,16 @@ func TestTimeUpdatesReuseTrackAndChapterSnapshots(t *testing.T) {
 	if len(a.s.Tracks) != 0 || len(a.s.Chapters) != 0 {
 		t.Fatal("invalidated lists retained stale entries")
 	}
+	a.cacheProperty("video-params", map[string]any{"w": int64(1920), "h": int64(1080), "gamma": "pq"})
+	a.readProperties()
+	if a.s.Telemetry.Width != 1920 || a.s.Telemetry.HDRFormat != "HDR10" {
+		t.Fatalf("telemetry did not update on video-params: %+v", a.s.Telemetry)
+	}
+	a.cacheProperty("time-pos", 5.0)
+	a.readProperties()
+	if a.s.PositionSeconds != 5 || a.s.Telemetry.Width != 1920 {
+		t.Fatalf("position update clobbered telemetry: %+v", a.s.Telemetry)
+	}
 }
 
 func TestNodeCopiesBorrowedMemory(t *testing.T) {
@@ -358,7 +368,7 @@ func TestActorLifecycleGenerationAndPlaylistGates(t *testing.T) {
 	if s := c.Snapshot(); s.Active || !s.Ended || s.EndReason != EndStop {
 		t.Fatalf("stopped: %+v", s)
 	}
-	if err := c.Shutdown(); err != nil {
+	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {

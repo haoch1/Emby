@@ -22,7 +22,9 @@ func (a *actor) set(name, value string) error {
 		return err
 	}
 	a.cfg.settings[name] = value
-	a.props[name] = a.b.get(name)
+	if isObservedProperty(name) {
+		a.cacheProperty(name, a.b.get(name))
+	}
 	return nil
 }
 

@@ -177,10 +177,12 @@ func (p *RangePrefetcher) scheduleLookahead(ctx context.Context, client *http.Cl
 		}
 		p.lookahead++
 		go func() {
+			defer func() {
+				p.mu.Lock()
+				p.lookahead--
+				p.mu.Unlock()
+			}()
 			_, _ = p.fetchChunk(ctx, client, targetURL, headers, scope, lo, hi, totalLen)
-			p.mu.Lock()
-			p.lookahead--
-			p.mu.Unlock()
 		}()
 	}
 }
@@ -254,7 +256,7 @@ func (p *RangePrefetcher) fetchChunk(
 }
 
 func (p *RangePrefetcher) insertCacheLocked(key chunkKey, data []byte) {
-	if len(p.cache) >= p.maxEntries {
+	if _, exists := p.cache[key]; !exists && len(p.cache) >= p.maxEntries {
 		var oldestKey chunkKey
 		oldestSeq := ^uint64(0)
 		for k, entry := range p.cache {

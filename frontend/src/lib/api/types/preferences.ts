@@ -74,7 +74,6 @@ export interface Preferences {
   subtitle: SubtitleStyleConfig;
   danmaku: DanmakuPreferences;
   network: NetworkPreferences;
-  updateChannel: 'stable' | 'prerelease';
 }
 
 export const defaultPreferences: Preferences = {
@@ -143,5 +142,4 @@ export const defaultPreferences: Preferences = {
     prefetchConcurrency: 0,
     imageCacheLimitMB: 512,
   },
-  updateChannel: 'stable',
 };

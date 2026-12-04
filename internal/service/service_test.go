@@ -134,15 +134,15 @@ func TestPreferencesLogsAndWatchRecords(t *testing.T) {
 	if err := a.history.Upsert(record); err != nil {
 		t.Fatal(err)
 	}
-	records, err := a.ListWatchRecords("resume")
-	if err != nil || len(records) != 1 || records[0].ID != record.RecordID() ||
-		records[0].PositionSeconds != 30 || records[0].DurationSeconds != 90 || records[0].PosterURL == "" || records[0].LastWatchedAt == "" {
-		t.Fatalf("list records: %+v, %v", records, err)
+	records := a.history.List("resume")
+	if len(records) != 1 || records[0].RecordID() != record.RecordID() ||
+		records[0].PositionTicks != 30*ticksPerSecond || records[0].DurationTicks != 90*ticksPerSecond || records[0].ImageURL == "" || records[0].UpdatedAt == "" {
+		t.Fatalf("list records: %+v", records)
 	}
-	if err := a.RemoveWatchRecord(records[0].ID); err != nil {
+	if err := a.history.Remove(records[0].RecordID()); err != nil {
 		t.Fatal(err)
 	}
-	if records, _ := a.ListWatchRecords("all"); len(records) != 0 {
+	if records := a.history.List("all"); len(records) != 0 {
 		t.Fatalf("record not removed: %+v", records)
 	}
 }

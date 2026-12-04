@@ -157,16 +157,16 @@
 <style>
   .ep-drawer { display: grid; gap: 12px; }
   .season-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-  .season-pill { padding: 4px 8px; border-radius: 99px; color: #ffffffa8; font-size: 11px; font-weight: 550; }
-  .season-pill:hover, .season-pill[aria-pressed=true] { color: #fff; background: #ffffff18; }
+  .season-pill { padding: 4px 8px; border-radius: var(--r-pill); color: var(--hud-ink-2); font-size: 11px; font-weight: 550; }
+  .season-pill:hover, .season-pill[aria-pressed=true] { color: #FFFFFF; background: var(--hud-control-hover); }
   .state-box { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 20px 8px;
-    text-align: center; color: #ffffff99; font-size: 12px; font-weight: 500; }
+    text-align: center; color: var(--hud-ink-2); font-size: 12px; font-weight: 500; }
   .state-box.err { color: #ffb4aa; }
   .ep-meta { min-width: 0; flex: 1; display: grid; gap: 2px; }
   .ep-meta strong, .chapter-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ep-sub { display: flex; gap: 7px; color: #ffffff92; font-size: 11px; font-weight: 500; }
-  .ep-bar { margin-top: 3px; width: 48px; height: 2px; border-radius: 3px; background: #ffffff22; overflow: hidden; }
-  .ep-bar span { display: block; height: 100%; background: #ffffffb0; }
-  .chapter-time { color: #ffffff91; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .ep-sub { display: flex; gap: 7px; color: var(--hud-ink-2); font-size: 11px; font-weight: 500; }
+  .ep-bar { margin-top: 3px; width: 48px; height: 2px; border-radius: 3px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+  .ep-bar span { display: block; height: 100%; background: rgba(255, 255, 255, 0.72); }
+  .chapter-time { color: var(--hud-ink-2); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .chapter-title { flex: 1; min-width: 0; }
 </style>

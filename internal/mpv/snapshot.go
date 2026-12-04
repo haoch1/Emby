@@ -14,6 +14,19 @@ var observedProperties = []string{
 	"video-target-params", "hwdec-current", "current-vo",
 }
 
+var observedPropertySet = func() map[string]struct{} {
+	set := make(map[string]struct{}, len(observedProperties))
+	for _, name := range observedProperties {
+		set[name] = struct{}{}
+	}
+	return set
+}()
+
+func isObservedProperty(name string) bool {
+	_, ok := observedPropertySet[name]
+	return ok
+}
+
 func object(value any) map[string]any { m, _ := value.(map[string]any); return m }
 func asString(value any) string       { s, _ := value.(string); return s }
 func asBool(value any) bool           { b, _ := value.(bool); return b }
@@ -88,8 +101,15 @@ func (a *actor) cacheProperty(name string, value any) {
 	switch name {
 	case "track-list":
 		a.tracksDirty = true
+		a.telemetryDirty = true
 	case "chapter-list":
 		a.chaptersDirty = true
+	case "volume", "speed", "pause", "mute":
+		a.settingsDirty = true
+	case "container-fps", "estimated-vf-fps", "frame-drop-count", "video-format",
+		"audio-codec-name", "audio-params", "video-bitrate", "video-params",
+		"video-target-params", "hwdec-current", "demuxer-cache-duration", "cache-speed":
+		a.telemetryDirty = true
 	}
 }
 
@@ -156,7 +176,7 @@ func (a *actor) readProperties() {
 	s.PrimarySubDelay = asFloat(p["sub-delay"])
 	s.SecondarySubDelay = asFloat(p["secondary-sub-delay"])
 	s.AudioDelay = asFloat(p["audio-delay"])
-	if a.cfg.settings != nil {
+	if a.cfg.settings != nil && a.settingsDirty {
 		// Observations keep pause/volume/rate current even when mpv itself changes them.
 		for _, name := range []string{"volume", "speed", "pause", "mute"} {
 			if p[name] == nil {
@@ -168,17 +188,22 @@ func (a *actor) readProperties() {
 				a.cfg.settings[name] = number(asFloat(p[name]))
 			}
 		}
+		a.settingsDirty = false
 	}
 	if a.tracksDirty {
 		s.Tracks = parseTracks(p["track-list"], s.SecondarySubID)
 		a.tracksDirty = false
+		a.telemetryDirty = true
 	}
 	if a.chaptersDirty {
 		s.Chapters = parseChapters(p["chapter-list"])
 		a.chaptersDirty = false
 	}
 	s.VideoOutput = asString(p["current-vo"])
-	s.Telemetry = parseTelemetry(p, s.Tracks)
+	if a.telemetryDirty {
+		s.Telemetry = parseTelemetry(p, s.Tracks)
+		a.telemetryDirty = false
+	}
 }
 
 func parseTelemetry(p map[string]any, tracks []Track) Telemetry {

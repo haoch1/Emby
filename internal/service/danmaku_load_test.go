@@ -36,7 +36,7 @@ func TestLatestDanmakuSelectionCancelsSlowerRequest(t *testing.T) {
 	if _, err := app.store.UpsertServer(store.ServerProfile{ID: "server", Address: "http://localhost", UserID: "u"}, "token", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.SaveDanmakuSources([]store.DanmakuSource{{ID: "src", Address: source.URL}}); err != nil {
+	if _, err := app.store.SaveDanmakuSources([]store.DanmakuSource{{ID: "src", Address: source.URL}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

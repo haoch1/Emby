@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import InspectorControl from './InspectorControl.svelte';
   import { emby, errorMessage } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
@@ -10,6 +11,8 @@
   let message = $state('');
   let busy = $state(false);
   let request = 0;
+  onMount(() => () => { ++request; });
+
   async function search() {
     const generation = ++request;
     const term = query.trim() || title;
@@ -24,8 +27,13 @@
     } finally { if (generation === request) busy = false; }
   }
   async function load(id: number, sourceId: string) {
-    try { await playerStore.loadDanmaku(id, sourceId); onLoaded(); }
-    catch (err) { message = errorMessage(err); }
+    const session = playerStore.active?.session.sessionId;
+    try {
+      await playerStore.loadDanmaku(id, sourceId);
+      if (session && playerStore.active?.session.sessionId === session) onLoaded();
+    } catch (err) {
+      if (session && playerStore.active?.session.sessionId === session) message = errorMessage(err);
+    }
   }
 </script>
 
@@ -39,7 +47,7 @@
         options={[['','所有弹幕源'], ...playerStore.danmakuSources.map(row => [row.id, row.name] as const)]}
         onSelect={value => { ++request; source = value; busy = false; results = []; message = ''; }} />
     {/if}
-    {#each results as match}
+    {#each results as match (match.sourceId + ':' + match.episodeId)}
       <button class="choice" type="button" disabled={playerStore.danmakuBusy} onclick={() => load(match.episodeId, match.sourceId)}>
         <span class="result-label"><strong>{match.animeTitle}</strong><small>{match.episodeTitle}</small></span>
       </button>

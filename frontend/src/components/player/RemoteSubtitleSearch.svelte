@@ -17,13 +17,15 @@
     if (busy) return;
     busy = true; message = '';
     try { await action(); }
-    catch (err) { message = errorMessage(err); }
+    catch (err) { if (current()) message = errorMessage(err); }
     finally { busy = false; }
   }
   function search() {
     return run(async () => {
       results = [];
-      results = await emby.searchRemoteSubtitles(sessionId, language) ?? [];
+      const found = await emby.searchRemoteSubtitles(sessionId, language) ?? [];
+      if (!current()) return;
+      results = found;
       if (!results.length) message = '此语言没有可下载的字幕';
     });
   }
@@ -56,10 +58,14 @@
   function importPreview(file?: File) {
     if (!file) return;
     return run(async () => {
-      if (fileInput) fileInput.value = '';
-      const cues = previewCuesFromFile(await file.text(), file.name.split('.').at(-1));
-      if (!cues.length) throw new Error('文件中没有可识别的字幕时间轴');
-      if (current()) await addFile(file.name, cues);
+      try {
+        if (file.size > 8 * 1024 * 1024) throw new Error('字幕文件超过 8 MiB');
+        const cues = previewCuesFromFile(await file.text(), file.name.split('.').at(-1));
+        if (!cues.length) throw new Error('文件中没有可识别的字幕时间轴');
+        if (current()) await addFile(file.name, cues);
+      } finally {
+        if (fileInput) fileInput.value = '';
+      }
     });
   }
 </script>
@@ -78,9 +84,9 @@
         results = [];
         message = '';
       }} />
-    <button class="choice" disabled={busy} onclick={search}>搜索字幕</button>
+    <button type="button" class="choice" disabled={busy} onclick={search}>搜索字幕</button>
     {#each results as row (row.id)}
-      <button class="choice" disabled={busy} onclick={() => download(row)}>
+      <button type="button" class="choice" disabled={busy} onclick={() => download(row)}>
         <span class="result-label"><strong>{row.title}</strong>
           <small>{[row.provider, row.language, row.format?.toUpperCase()].filter(Boolean).join(' · ')} · 载入</small></span>
       </button>
@@ -90,7 +96,7 @@
 <section><h3>本地字幕</h3>
   {#if isDemoMode}<input hidden type="file" accept=".srt,.ass,.ssa,.vtt" bind:this={fileInput} onchange={e => importPreview(e.currentTarget.files?.[0])} />{/if}
   <div class="inspector-group">
-    <button class="choice" disabled={busy} onclick={pickFile}>选择文件…</button>
+    <button type="button" class="choice" disabled={busy} onclick={pickFile}>选择文件…</button>
   </div>
 </section>
 {#if busy || message}<small role="status">{busy ? '正在处理…' : message}</small>{/if}

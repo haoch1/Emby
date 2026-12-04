@@ -274,10 +274,16 @@
     flex: 1;
   }
 
-  .player-drawer :global(.input-action button:hover),
-  .player-drawer :global(.steps button:hover),
-  .player-drawer :global(.actions button:hover) {
+  .player-drawer :global(.input-action button:hover:not(:disabled)),
+  .player-drawer :global(.steps button:hover:not(:disabled)),
+  .player-drawer :global(.actions button:hover:not(:disabled)) {
     background: rgba(255, 255, 255, 0.16);
+  }
+
+  .player-drawer :global(.input-action button:disabled),
+  .player-drawer :global(.steps button:disabled),
+  .player-drawer :global(.actions button:disabled) {
+    opacity: 0.42;
   }
 
   .player-drawer :global(textarea),

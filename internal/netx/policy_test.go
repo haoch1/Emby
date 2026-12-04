@@ -131,3 +131,21 @@ func TestClearDetachesPendingRedirect(t *testing.T) {
 		t.Fatalf("late completion replaced the new cache entry: %+v %v (hits %d)", res, err, hits.Load())
 	}
 }
+
+func TestRangePrefetcherRefreshDoesNotEvictLiveEntries(t *testing.T) {
+	p := NewRangePrefetcher(true, 2)
+	p.maxEntries = 2
+	k1 := chunkKey{url: "https://cdn.example/1", start: 0, end: 1, total: 10}
+	k2 := chunkKey{url: "https://cdn.example/2", start: 0, end: 1, total: 10}
+	p.mu.Lock()
+	p.insertCacheLocked(k1, []byte("a"))
+	p.insertCacheLocked(k2, []byte("b"))
+	p.insertCacheLocked(k1, []byte("a2"))
+	got1, ok1 := p.cache[k1]
+	got2, ok2 := p.cache[k2]
+	count := len(p.cache)
+	p.mu.Unlock()
+	if count != 2 || !ok1 || !ok2 || string(got1.data) != "a2" || string(got2.data) != "b" {
+		t.Fatalf("unexpected cache state after refresh: count=%d ok1=%v (%q) ok2=%v (%q)", count, ok1, got1.data, ok2, got2.data)
+	}
+}

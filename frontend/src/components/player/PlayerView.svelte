@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { errorMessage, isDemoMode } from '../../lib/api';
   import { playerStore } from '../../lib/stores/player.svelte';
   import { sessionStore } from '../../lib/stores/session.svelte';
@@ -61,7 +62,11 @@
     }
 
     const observer = new ResizeObserver(schedule);
-    observer.observe(node, { box: 'device-pixel-content-box' });
+    try {
+      observer.observe(node, { box: 'device-pixel-content-box' });
+    } catch {
+      observer.observe(node);
+    }
     window.addEventListener('resize', schedule);
     window.addEventListener('scroll', schedule, true);
     document.addEventListener('fullscreenchange', schedule);
@@ -102,7 +107,7 @@
     const change = selectedLine;
     const server = sessionStore.servers.find((s) => s.id === active?.session.serverId);
     selectedLine = null;
-    if (change.id === sessionId && server?.activeLineId !== change.previous) retry();
+    if (change.id === sessionId && server?.activeLineId !== change.previous) untrack(retry);
   });
 </script>
 

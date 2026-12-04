@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,11 +52,30 @@ func (c *DiskCache) Configure(artworkLimitMB int) {
 func (c *DiskCache) Get(key string) ([]byte, string, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	path := c.keyPath(key)
-	payload, err := os.ReadFile(path + ".img")
+	imgPath := c.keyPath(key) + ".img"
+	f, err := os.Open(imgPath)
 	if err != nil {
 		return nil, "", false
 	}
+	info, statErr := f.Stat()
+	var payload []byte
+	if statErr == nil && info.Size() > 0 && info.Size() <= (16<<20)+1024 {
+		payload = make([]byte, info.Size())
+		n, readErr := io.ReadFull(f, payload)
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			_ = f.Close()
+			return nil, "", false
+		}
+		payload = payload[:n]
+	} else {
+		var readErr error
+		payload, readErr = io.ReadAll(f)
+		if readErr != nil {
+			_ = f.Close()
+			return nil, "", false
+		}
+	}
+	_ = f.Close()
 	separator := bytes.IndexByte(payload[:min(len(payload), 1024)], '\n')
 	if separator < 0 || separator == len(payload)-1 {
 		return nil, "", false
@@ -64,8 +84,12 @@ func (c *DiskCache) Get(key string) ([]byte, string, bool) {
 	if json.Unmarshal(payload[:separator], &meta) != nil {
 		return nil, "", false
 	}
-	now := time.Now()
-	_ = os.Chtimes(path+".img", now, now)
+	if statErr == nil {
+		now := time.Now()
+		if now.Sub(info.ModTime()) > 15*time.Minute {
+			_ = os.Chtimes(imgPath, now, now)
+		}
+	}
 	return payload[separator+1:], meta.ContentType, true
 }
 

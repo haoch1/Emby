@@ -11,18 +11,6 @@ import (
 	"emby/internal/store"
 )
 
-func (a *App) GetHomeData(ctx context.Context) (media.HomeData, error) {
-	ep, err := a.endpoint("")
-	if err != nil {
-		return media.HomeData{}, err
-	}
-	profile, ok := a.store.FindServer(ep.ServerID)
-	if !ok {
-		return media.HomeData{}, errors.New("服务器不存在")
-	}
-	return a.media.GetHomeData(ctx, ep, profile, a.store.GetPreferences())
-}
-
 // GetResumeItems lets the desktop render library tiles while resume items are loading.
 func (a *App) GetResumeItems(ctx context.Context, serverID string) ([]media.MediaItem, error) {
 	ep, err := a.endpoint(serverID)
@@ -67,14 +55,6 @@ func (a *App) GetLibraryFilters(ctx context.Context, libraryID string) (media.Li
 	return a.media.GetLibraryFilters(ctx, ep, libraryID)
 }
 
-func (a *App) GetItemDetail(ctx context.Context, itemID string) (media.MediaDetail, error) {
-	ep, err := a.endpoint("")
-	if err != nil {
-		return media.MediaDetail{}, err
-	}
-	return a.media.GetItemDetail(ctx, ep, itemID)
-}
-
 func (a *App) GetItemCredits(ctx context.Context, itemID, seasonID, seriesID string) ([]media.PersonInfo, error) {
 	ep, err := a.endpoint("")
 	if err != nil {
@@ -97,14 +77,6 @@ func (a *App) GetSeasons(ctx context.Context, seriesID string) ([]media.MediaIte
 		return nil, err
 	}
 	return a.media.GetSeasons(ctx, ep, seriesID)
-}
-
-func (a *App) GetEpisodeDetail(ctx context.Context, itemID string) (media.MediaDetail, error) {
-	ep, err := a.endpoint("")
-	if err != nil {
-		return media.MediaDetail{}, err
-	}
-	return a.media.GetEpisodeDetail(ctx, ep, itemID)
 }
 
 func (a *App) GetEpisodeDetailForSeason(ctx context.Context, itemID, seasonID string) (media.MediaDetail, error) {
@@ -179,6 +151,19 @@ func (a *App) SearchPeople(ctx context.Context, query, scopeServerID string, lim
 	return a.searchServers(ctx, query, scopeServerID, limit, a.media.SearchPeople)
 }
 
+func runPerServer(ctx context.Context, profiles []store.ServerProfile, fn func(index int, profile store.ServerProfile)) {
+	var workers sync.WaitGroup
+	count := min(2, len(profiles))
+	for worker := range count {
+		workers.Go(func() {
+			for i := worker; i < len(profiles) && ctx.Err() == nil; i += count {
+				fn(i, profiles[i])
+			}
+		})
+	}
+	workers.Wait()
+}
+
 func (a *App) searchServers(ctx context.Context, query, scopeServerID string, limit int, search func(context.Context, media.Endpoint, string, int, int) (media.MediaPage, error)) ([]media.SearchGroup, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -201,28 +186,20 @@ func (a *App) searchServers(ctx context.Context, query, scopeServerID string, li
 		profiles = slices.DeleteFunc(profiles, func(p store.ServerProfile) bool { return p.Private && p.ID != activeID })
 	}
 	result := make([]media.SearchGroup, len(profiles))
-	var workers sync.WaitGroup
-	count := min(2, len(profiles))
-	for worker := range count {
-		workers.Go(func() {
-			for i := worker; i < len(profiles) && ctx.Err() == nil; i += count {
-				p := profiles[i]
-				result[i] = media.SearchGroup{ServerID: p.ID, ServerName: p.Name, Items: []media.MediaItem{}}
-				ep, err := a.endpoint(p.ID)
-				if err != nil {
-					result[i].Error = "服务器连接不可用"
-					continue
-				}
-				page, err := search(ctx, ep, query, 0, min(limit, 100))
-				if err != nil {
-					result[i].Error = "搜索此服务器失败"
-					continue
-				}
-				result[i].Items, result[i].Total = page.Items, page.Total
-			}
-		})
-	}
-	workers.Wait()
+	runPerServer(ctx, profiles, func(i int, p store.ServerProfile) {
+		result[i] = media.SearchGroup{ServerID: p.ID, ServerName: p.Name, Items: []media.MediaItem{}}
+		ep, err := a.endpoint(p.ID)
+		if err != nil {
+			result[i].Error = "服务器连接不可用"
+			return
+		}
+		page, err := search(ctx, ep, query, 0, min(limit, 100))
+		if err != nil {
+			result[i].Error = "搜索此服务器失败"
+			return
+		}
+		result[i].Items, result[i].Total = page.Items, page.Total
+	})
 	return result, ctx.Err()
 }
 
@@ -254,60 +231,52 @@ func (a *App) GetAggregatedView(ctx context.Context, section string, includePriv
 	}
 
 	result := make([]media.AggregatedServerGroup, len(profiles))
-	var workers sync.WaitGroup
-	count := min(2, len(profiles))
-	for worker := range count {
-		workers.Go(func() {
-			for i := worker; i < len(profiles) && ctx.Err() == nil; i += count {
-				p := profiles[i]
-				group := media.AggregatedServerGroup{
-					ServerID:   p.ID,
-					ServerName: p.Name,
-					ServerType: p.ServerType,
-					Items:      []media.MediaItem{},
-					Libraries:  []media.LibraryView{},
-				}
-				ep, err := a.endpoint(p.ID)
-				if err != nil {
-					group.Error = "服务器连接不可用"
-					result[i] = group
-					continue
-				}
-				if group.ServerType == "" {
-					group.ServerType = ep.ServerType
-				}
-				switch section {
-				case "resume":
-					items, err := a.media.GetResumeItems(ctx, ep, 16)
-					if err != nil {
-						group.Error = "继续观看加载失败：" + err.Error()
-					} else if items != nil {
-						group.Items = items
-					}
-				case "favorites":
-					items, err := a.media.GetFavorites(ctx, ep, "", 48)
-					if err != nil {
-						group.Error = "收藏内容加载失败：" + err.Error()
-					} else if items != nil {
-						group.Items = items
-					}
-				case "libraries":
-					libs, err := a.media.GetLibraries(ctx, ep)
-					if err != nil {
-						group.Error = "媒体库加载失败：" + err.Error()
-					} else {
-						for _, lib := range libs {
-							if !hidden[ep.ServerID+":"+lib.ID] && !hidden[lib.ID] {
-								group.Libraries = append(group.Libraries, lib)
-							}
-						}
-					}
-				}
-				result[i] = group
+	runPerServer(ctx, profiles, func(i int, p store.ServerProfile) {
+		group := media.AggregatedServerGroup{
+			ServerID:   p.ID,
+			ServerName: p.Name,
+			ServerType: p.ServerType,
+			Items:      []media.MediaItem{},
+			Libraries:  []media.LibraryView{},
+		}
+		ep, err := a.endpoint(p.ID)
+		if err != nil {
+			group.Error = "服务器连接不可用"
+			result[i] = group
+			return
+		}
+		if group.ServerType == "" {
+			group.ServerType = ep.ServerType
+		}
+		switch section {
+		case "resume":
+			items, err := a.media.GetResumeItems(ctx, ep, 16)
+			if err != nil {
+				group.Error = "继续观看加载失败：" + err.Error()
+			} else if items != nil {
+				group.Items = items
 			}
-		})
-	}
-	workers.Wait()
+		case "favorites":
+			items, err := a.media.GetFavorites(ctx, ep, "", 48)
+			if err != nil {
+				group.Error = "收藏内容加载失败：" + err.Error()
+			} else if items != nil {
+				group.Items = items
+			}
+		case "libraries":
+			libs, err := a.media.GetLibraries(ctx, ep)
+			if err != nil {
+				group.Error = "媒体库加载失败：" + err.Error()
+			} else {
+				for _, lib := range libs {
+					if !hidden[ep.ServerID+":"+lib.ID] && !hidden[lib.ID] {
+						group.Libraries = append(group.Libraries, lib)
+					}
+				}
+			}
+		}
+		result[i] = group
+	})
 	return result, ctx.Err()
 }
 

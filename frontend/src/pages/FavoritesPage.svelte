@@ -15,6 +15,7 @@
   let loading = $state(false);
   let error = $state('');
   let retry = $state(0);
+  let lastRetry = 0;
 
   function dedupeItems(list: MediaItem[]): MediaItem[] {
     const seen = new Set<string>();
@@ -31,7 +32,8 @@
   $effect(() => {
     const id = serverId;
     void sessionStore.dataRevision;
-    void retry;
+    const force = retry !== lastRetry;
+    lastRetry = retry;
     if (!id) {
       items = [];
       loading = false;
@@ -43,6 +45,10 @@
     if (cached) {
       items = cached.value;
       loading = false;
+      if (cached.fresh && !force) {
+        error = '';
+        return;
+      }
     } else {
       items = [];
       loading = true;
@@ -50,13 +56,10 @@
     error = '';
 
     let current = true;
-    emby
-      .getFavorites('', 200)
-      .then((next) => {
-        if (!current) return;
-        const clean = dedupeItems(next ?? []);
-        mediaCache.favorites.set(id, clean);
-        items = clean;
+    mediaCache.favorites
+      .load(id, async () => dedupeItems((await emby.getFavorites('', 200)) ?? []), force)
+      .then((clean) => {
+        if (current) items = clean;
       })
       .catch((err) => {
         if (current) error = errorMessage(err);

@@ -18,10 +18,13 @@ type Cue struct {
 	Text         string
 }
 
-var arrowTiming = regexp.MustCompile(`^[ \t]*((?:\d+:)?\d{2}:\d{2}[.,]\d{3})[ \t]+-->[ \t]+((?:\d+:)?\d{2}:\d{2}[.,]\d{3})(?:[ \t]|$)`)
-var assOverride = regexp.MustCompile(`\{[^}]*\}`)
-var markupTag = regexp.MustCompile(`<[^>]*>`)
-var bracketedCue = regexp.MustCompile(`^\s*(?:(?:\[[^\]]*\]|\([^)]*\)|【[^】]*】)[\s♪♫]*)+$`)
+var (
+	arrowTiming      = regexp.MustCompile(`^[ \t]*((?:\d+:)?\d{2}:\d{2}[.,]\d{3})[ \t]+-->[ \t]+((?:\d+:)?\d{2}:\d{2}[.,]\d{3})(?:[ \t]|$)`)
+	assOverride      = regexp.MustCompile(`\{[^}]*\}`)
+	markupTag        = regexp.MustCompile(`<[^>]*>`)
+	bracketedCue     = regexp.MustCompile(`^\s*(?:(?:\[[^\]]*\]|\([^)]*\)|【[^】]*】)[\s♪♫]*)+$`)
+	assBreakReplacer = strings.NewReplacer(`\N`, " ", `\n`, " ", `\h`, " ")
+)
 
 func Parse(text, format string) ([]Cue, error) {
 	cues, _ := editTimeline(text, format, 0, 1, false)
@@ -64,7 +67,7 @@ func editTimeline(text, format string, offset, scale float64, rewrite bool) ([]C
 	format = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(format, ".")))
 	if format == "ass" || format == "ssa" || (format == "" && strings.Contains(text, "[Events]") && strings.Contains(text, "Dialogue:")) {
 		cues := []Cue{}
-		result := textconv.EditASSDialogue(text, func(fields []string, columns textconv.ASSColumns) {
+		visit := func(fields []string, columns textconv.ASSColumns) {
 			if columns.Start < 0 || columns.End < 0 {
 				return
 			}
@@ -78,12 +81,19 @@ func editTimeline(text, format string, offset, scale float64, rewrite bool) ([]C
 				fields[columns.Start] = replaceTimestamp(fields[columns.Start], from, 100, ".", false)
 				fields[columns.End] = replaceTimestamp(fields[columns.End], to, 100, ".", false)
 			}
-		})
-		return cues, result
+		}
+		if !rewrite {
+			textconv.WalkASSDialogue(text, visit)
+			return cues, text
+		}
+		return cues, textconv.EditASSDialogue(text, visit)
 	}
 
 	var cues []Cue
 	var result strings.Builder
+	if rewrite {
+		result.Grow(len(text))
+	}
 	var cue *Cue
 	var cueText strings.Builder
 	isVTT := format == "vtt" || format == "webvtt" || strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(text, "\ufeff")), "WEBVTT")
@@ -104,8 +114,11 @@ func editTimeline(text, format string, offset, scale float64, rewrite bool) ([]C
 			strings.HasPrefix(trimmed, "NOTE\t") || trimmed == "STYLE" || trimmed == "REGION") {
 			skipBlock = true
 		}
-		match := arrowTiming.FindStringSubmatchIndex(line)
-		if !skipBlock && match != nil && cue == nil {
+		var match []int
+		if !skipBlock && cue == nil && strings.Contains(line, "-->") {
+			match = arrowTiming.FindStringSubmatchIndex(line)
+		}
+		if match != nil {
 			startRaw, endRaw := line[match[2]:match[3]], line[match[4]:match[5]]
 			start, end, ok := readInterval(startRaw, endRaw)
 			if ok {
@@ -202,12 +215,22 @@ func replaceTimestamp(original string, ticks, rate int64, decimal string, shortA
 }
 
 func isSpeech(cue Cue) bool {
-	text := strings.TrimSpace(strings.NewReplacer(`\N`, " ", `\n`, " ", `\h`, " ").Replace(markupTag.ReplaceAllString(assOverride.ReplaceAllString(cue.Text, ""), "")))
-	if text == "" || strings.HasPrefix(text, "♪") || strings.HasPrefix(text, "♫") ||
-		bracketedCue.MatchString(text) {
+	if strings.Contains(cue.Text, `{\p1`) || strings.Contains(cue.Text, `{\p2`) {
 		return false
 	}
-	if strings.Contains(cue.Text, `{\p1`) || strings.Contains(cue.Text, `{\p2`) {
+	text := cue.Text
+	if strings.IndexByte(text, '{') >= 0 {
+		text = assOverride.ReplaceAllString(text, "")
+	}
+	if strings.IndexByte(text, '<') >= 0 {
+		text = markupTag.ReplaceAllString(text, "")
+	}
+	if strings.IndexByte(text, '\\') >= 0 {
+		text = assBreakReplacer.Replace(text)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || strings.HasPrefix(text, "♪") || strings.HasPrefix(text, "♫") ||
+		bracketedCue.MatchString(text) {
 		return false
 	}
 	return strings.ContainsFunc(text, unicode.IsLetter)

@@ -4,7 +4,7 @@ import { isLibraryHidden } from '../utils/libraries';
 import { defaultPreferences, type AggregatedServerGroup, type CacheStats, type DanmakuComment, type DanmakuPayload, type EmbyBackend,
   type LibraryView, type LogEntry, type MediaDetail, type MediaItem, type MediaSourceInfo, type PlaybackSession,
   type PlaybackSnapshot, type Preferences, type ServerLine, type ServerProfile, type UpdateStatus,
-  type WatchRecord, type WindowState } from './types';
+  type WindowState } from './types';
 
 interface SeedSpec {
   id: string;
@@ -505,40 +505,6 @@ for (const seed of SEEDS) {
     }
   }
 }
-function episodeContext(item?: MediaItem) {
-  return { seriesName: item?.seriesName, seasonNumber: item?.seasonNumber, episodeNumber: item?.episodeNumber };
-}
-
-function demoWatchRecords(): WatchRecord[] {
-  if (!showcase || servers.length === 0) return [];
-  const now = Date.now();
-  const seeds: Array<[string, string]> = [
-    ['demo-1', 'm-severance-s2-e2'],
-    ['demo-1', 'm-frieren-s1-e2'],
-    ['demo-2', 'm-punisher'],
-    ['demo-3', 'm-spirited'],
-  ];
-  return seeds.flatMap(([serverId, itemId], index) => {
-    if (!servers.some(s => s.id === serverId)) return [];
-    const entry = details.get(itemId);
-    if (!entry) return [];
-    const { item, mediaSources } = entry;
-    const positionTicks = item.positionTicks ?? 0;
-    const durationTicks = item.runtimeTicks ?? 0;
-    return [{
-      id: serverId + ':' + itemId, serverId, itemId, title: item.name, ...episodeContext(item),
-      mediaSourceId: mediaSources[0]?.id, posterUrl: item.thumbImageUrl, played: item.played,
-      positionTicks, durationTicks, positionSeconds: positionTicks / ticks, durationSeconds: durationTicks / ticks,
-      lastWatchedAt: new Date(now - index * 86_400_000).toISOString(),
-    }];
-  });
-}
-
-let records: WatchRecord[] = read('records', demoWatchRecords()).map(record => ({
-  ...episodeContext(details.get(record.itemId)?.item),
-  ...record,
-}));
-
 function view(item: MediaItem, id = activeId): MediaItem { return { ...item, ...userData[id + ':' + item.id], serverId: id }; }
 function mutate(id: string, data: Partial<MediaItem>) {
   const key = activeId + ':' + id;
@@ -676,14 +642,6 @@ export const mockAdapter: EmbyBackend = {
     const base = server(id).latencyMs ?? 22;
     return serverLines(id).map((l, i) => ({ id: l.id, latencyMs: base + i * 19 }));
   },
-  getHomeData: async () => {
-    const visible = libraries(activeId).filter(l => !isLibraryHidden(prefs.hiddenLibraryIds, activeId, l.id));
-    return {
-      server: server(), libraries: visible, heroItems: serverCatalog(activeId).slice(0, 6).map(i => view(i)),
-      continueWatching: serverResumeItems(activeId).slice(0, 10),
-      latestShelves: visible.slice(0, 2).map(l => ({ libraryId: l.id, title: l.name, items: libraryItems(l.id, activeId) })),
-    };
-  },
   getLibraries: async (serverId?: string) => libraries(serverId || activeId),
   getResumeItems: async serverId => serverResumeItems(serverId).slice(0, 24),
   getLatestShelf: async (serverId, libraryId) => libraryItems(libraryId, serverId),
@@ -703,11 +661,9 @@ export const mockAdapter: EmbyBackend = {
     const items = libraryItems(id);
     return { genres: [...new Set(items.flatMap(i => i.genres ?? []))], years: [...new Set(items.map(i => i.year ?? 0))], types: [...new Set(items.map(i => i.type))] };
   },
-  getItemDetail: async id => detail(id),
   getItemDetailOverview: async id => ({ ...detail(id), seasons: [], similar: [] }),
   getItemCredits: async id => detail(id).people,
   getEpisodeDetailForSeason: async id => detail(id),
-  getEpisodeDetail: async id => detail(id),
   getSeasons: async id => detail(id).seasons,
   getEpisodes: async (seriesId, seasonId) => [...details.values()].filter(d => d.item.seriesId === seriesId && d.item.seasonId === seasonId).map(d => view(d.item)),
   getSimilarItems: async (id, limit) => similar(id, limit),
@@ -812,11 +768,6 @@ export const mockAdapter: EmbyBackend = {
     if (!playing || playing.sessionId !== id) return;
     const played = positionSeconds >= playing.durationSeconds * 0.95;
     mutate(playing.itemId, { positionTicks: played ? 0 : positionSeconds * ticks, played });
-    const record: WatchRecord = { id: playing.serverId + ':' + playing.itemId, itemId: playing.itemId, serverId: playing.serverId,
-      title: playing.title, ...episodeContext(details.get(playing.itemId)?.item), mediaSourceId: playing.mediaSourceId, played, positionTicks: positionSeconds * ticks, durationTicks: playing.durationSeconds * ticks,
-      positionSeconds, durationSeconds: playing.durationSeconds, lastWatchedAt: new Date().toISOString(), posterUrl: playing.posterUrl };
-    records = [record, ...records.filter(r => r.id !== record.id)];
-    save('records', records);
     playing = null;
   },
   refreshPlaybackStats: async sessionId => ({ sessionId, videoCodec: 'HEVC', width: 3840, height: 2160, fps: 23.976, droppedFrames: 0, hwdecCurrent: 'preview', bufferedSeconds: 60 }),
@@ -847,10 +798,6 @@ export const mockAdapter: EmbyBackend = {
     }));
   },
   listDanmakuSources: async () => prefs.danmaku.sources,
-  saveDanmakuSources: async sources => { prefs.danmaku.sources = sources; save('prefs', prefs); return sources; },
-  listWatchRecords: async filter => records.filter(r => !filter || filter === 'all' || r.serverId === filter || (filter === 'played' && r.played) || (filter === 'unplayed' && !r.played) || (filter === 'resume' && !r.played && r.positionSeconds > 0)),
-  removeWatchRecord: async id => { records = records.filter(r => r.id !== id); save('records', records); },
-  clearWatchRecords: async () => { records = []; save('records', records); },
   getPreferences: async () => structuredClone(prefs),
   savePreferences: async value => { save('prefs', value); prefs = structuredClone(value); return prefs; },
   resetPreferences: async () => { prefs = structuredClone(defaultPreferences); save('prefs', prefs); return prefs; },

@@ -13,6 +13,7 @@
   import { router } from '../lib/stores/router.svelte';
   import { sessionStore } from '../lib/stores/session.svelte';
   import { uiStore } from '../lib/stores/ui.svelte';
+  import { withMediaSource } from '../lib/utils/format';
   import { isLibraryHidden } from '../lib/utils/libraries';
   import HeroCarousel from '../components/media/HeroCarousel.svelte';
   import LandscapeCard from '../components/media/LandscapeCard.svelte';
@@ -197,7 +198,13 @@
 <div class="page-shell home-shell">
   {#if ambientArtwork}
     <div class="home-ambient" aria-hidden="true">
-      <img src={ambientArtwork} alt="" decoding="async" />
+      <img
+        src={ambientArtwork}
+        alt=""
+        decoding="async"
+        onload={(e) => e.currentTarget.removeAttribute('hidden')}
+        onerror={(e) => e.currentTarget.setAttribute('hidden', '')}
+      />
     </div>
   {/if}
 
@@ -250,7 +257,11 @@
       {#if home.continueWatching?.length}
         <MediaShelf title="继续观看">
           {#each home.continueWatching as item, i (item.id)}
-            <LandscapeCard {item} eager={i < 6} onOpen={(i) => router.openDetail(i)} />
+            <LandscapeCard
+              {item}
+              eager={i < 6}
+              onOpen={(i) => router.openDetail(withMediaSource(i, { serverId: server.id }))}
+            />
           {/each}
         </MediaShelf>
       {/if}
@@ -267,7 +278,7 @@
               <PosterCard
                 {item}
                 eager={shelfIdx === 0 && i < 8}
-                onOpen={(i) => router.openDetail(i)}
+                onOpen={(i) => router.openDetail(withMediaSource(i, { serverId: server.id }))}
               />
             {/each}
           </MediaShelf>
@@ -275,7 +286,7 @@
       {/each}
 
       {#each libraries.filter(l => failedShelves[l.id]) as failed (failed.id)}
-        <ErrorBanner message={failed.name + ' · ' + failedShelves[failed.id]} onRetry={() => { delete failedShelves[failed.id]; }} />
+        <ErrorBanner message={failed.name + ' · ' + failedShelves[failed.id]} onRetry={() => { delete failedShelves[failed.id]; userScrolled = true; }} />
       {/each}
       {#if shelfBusy}
         <div class="shelf-loading" role="status" aria-label="正在加载更多媒体库">

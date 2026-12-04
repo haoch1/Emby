@@ -9,7 +9,6 @@ import type {
   AggregatedSection,
   AggregatedServerGroup,
   GalleryImage,
-  HomeData,
   LibraryFilterOptions,
   LibraryQuery,
   LibraryView,
@@ -18,7 +17,6 @@ import type {
   MediaPage,
   PersonInfo,
   SearchGroup,
-  WatchRecord,
 } from './media';
 import type {
   LocalSubtitleSelection,
@@ -83,17 +81,14 @@ export interface EmbyBackend {
   deleteServerLine(serverId: string, lineId: string): Promise<ServerProfile>;
   switchServerLine(serverId: string, lineId: string): Promise<ServerProfile>;
   testServerLines(serverId: string): Promise<ServerLineTest[]>;
-  getHomeData(): Promise<HomeData>;
   getResumeItems(serverId: string): Promise<MediaItem[]>;
   getLatestShelf(serverId: string, libraryId: string): Promise<MediaItem[]>;
   getLibraries(serverId?: string): Promise<LibraryView[]>;
   getLibraryItems(query: LibraryQuery): Promise<MediaPage>;
   getLibraryFilters(libraryId: string): Promise<LibraryFilterOptions>;
-  getItemDetail(itemId: string): Promise<MediaDetail>;
   getItemDetailOverview(itemId: string): Promise<MediaDetail>;
   getItemCredits(itemId: string, seasonId: string, seriesId: string): Promise<PersonInfo[]>;
   getEpisodeDetailForSeason(itemId: string, seasonId: string): Promise<MediaDetail>;
-  getEpisodeDetail(itemId: string): Promise<MediaDetail>;
   getSeasons(seriesId: string): Promise<MediaItem[]>;
   getEpisodes(seriesId: string, seasonId: string): Promise<MediaItem[]>;
   getSimilarItems(itemId: string, limit: number): Promise<MediaItem[]>;
@@ -128,10 +123,6 @@ export interface EmbyBackend {
   loadDanmakuComments(itemId: string, episodeId: number, sourceId: string): Promise<DanmakuPayload>;
   importDanmakuXML(itemId: string, xml: string): Promise<DanmakuPayload>;
   listDanmakuSources(): Promise<DanmakuSource[]>;
-  saveDanmakuSources(sources: DanmakuSource[]): Promise<DanmakuSource[]>;
-  listWatchRecords(filter: string): Promise<WatchRecord[]>;
-  removeWatchRecord(recordId: string): Promise<void>;
-  clearWatchRecords(): Promise<void>;
   getPreferences(): Promise<Preferences>;
   savePreferences(prefs: Preferences): Promise<Preferences>;
   resetPreferences(): Promise<Preferences>;

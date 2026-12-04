@@ -43,6 +43,7 @@
 
   <div class="episode-list app-scroll-x">
     {#each episodes as ep, idx (ep.id)}
+      {@const pct = progressPercent(ep)}
       <button
         type="button"
         class="episode"
@@ -58,6 +59,7 @@
               alt=""
               loading={idx < 4 ? 'eager' : 'lazy'}
               decoding="async"
+              onerror={(e) => e.currentTarget.setAttribute('hidden', '')}
             />
           {/if}
           {#if ep.runtimeTicks}
@@ -65,7 +67,9 @@
               {durationLabel(ep.runtimeTicks)}
             </span>
           {/if}
-          <i style:width={progressPercent(ep) + '%'}></i>
+          {#if pct > 0}
+            <i style:width={pct + '%'}></i>
+          {/if}
         </div>
         <strong>{ep.episodeNumber ? ep.episodeNumber + '. ' : ''}{ep.name}</strong>
       </button>

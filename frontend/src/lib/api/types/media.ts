@@ -176,23 +176,3 @@ export interface MediaDetail {
   peopleError?: string;
   seasonsError?: string;
 }
-
-export interface WatchRecord {
-  id: string;
-  serverId: string;
-  itemId: string;
-  title: string;
-  positionSeconds: number;
-  durationSeconds: number;
-  lastWatchedAt: string;
-  posterUrl?: string;
-  seriesName?: string;
-  seasonNumber?: number;
-  episodeNumber?: number;
-  played?: boolean;
-  mediaSourceId?: string;
-  updatedAt?: string;
-  imageUrl?: string;
-  positionTicks?: number;
-  durationTicks?: number;
-}

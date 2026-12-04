@@ -50,8 +50,7 @@ type ServerProfile struct {
 	Private         bool         `json:"private"`
 	ActiveLineID    string       `json:"activeLineId"`
 	ActiveLineName  string       `json:"activeLineName,omitempty"`
-	Lines           []ServerLine `json:"lines"`
-	LastWatchedText string       `json:"lastWatchedText,omitempty"`
+	Lines          []ServerLine `json:"lines"`
 }
 
 type DanmakuSource struct {
@@ -406,9 +405,6 @@ func (s *ConfigStore) SaveServer(profile ServerProfile, accessToken string, pass
 			if profile.ActiveLineID == "" {
 				profile.ActiveLineID = entry.ActiveLineID
 			}
-			if profile.LastWatchedText == "" {
-				profile.LastWatchedText = entry.LastWatchedText
-			}
 		}
 		if profile.Name == "" {
 			profile.Name = firstNonEmpty(profile.ServerName, profile.Address)
@@ -617,14 +613,6 @@ func (s *ConfigStore) RemoveServerLine(serverID, lineID string) (ServerProfile, 
 		delete(entry.LineTokens, lineID)
 		return normalizeLines(&entry.ServerProfile)
 	})
-}
-
-func (s *ConfigStore) UpdateLastWatched(serverID, summary string) error {
-	_, err := s.editServer(serverID, func(entry *serverEntry) error {
-		entry.LastWatchedText = strings.TrimSpace(summary)
-		return nil
-	})
-	return err
 }
 
 func (s *ConfigStore) editServer(id string, edit func(*serverEntry) error) (ServerProfile, error) {

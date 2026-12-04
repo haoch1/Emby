@@ -4,6 +4,7 @@ package danmaku
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,7 +17,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -189,18 +190,42 @@ func (c *Client) Search(ctx context.Context, baseAddr, animeQuery, episodeQuery 
 			add(detail.Bangumi)
 		}
 	}
-	sort.SliceStable(result, func(i, j int) bool {
-		a, b := result[i], result[j]
-		if ma, mb := matchesEpisode(a.EpisodeTitle, episodeQuery), matchesEpisode(b.EpisodeTitle, episodeQuery); ma != mb {
-			return ma
+	if len(result) > 1 {
+		type rankedMatch struct {
+			match      Match
+			matchEp    bool
+			matchTitle bool
+			id         int64
 		}
-		if ma, mb := strings.EqualFold(normalizeQueryTitle(a.AnimeTitle), title), strings.EqualFold(normalizeQueryTitle(b.AnimeTitle), title); ma != mb {
-			return ma
+		ranked := make([]rankedMatch, len(result))
+		for i, m := range result {
+			id, _ := strconv.ParseInt(m.EpisodeID, 10, 64)
+			ranked[i] = rankedMatch{
+				match:      m,
+				matchEp:    matchesEpisode(m.EpisodeTitle, episodeQuery),
+				matchTitle: strings.EqualFold(normalizeQueryTitle(m.AnimeTitle), title),
+				id:         id,
+			}
 		}
-		idA, _ := strconv.ParseInt(a.EpisodeID, 10, 64)
-		idB, _ := strconv.ParseInt(b.EpisodeID, 10, 64)
-		return idA < idB
-	})
+		slices.SortStableFunc(ranked, func(a, b rankedMatch) int {
+			if a.matchEp != b.matchEp {
+				if a.matchEp {
+					return -1
+				}
+				return 1
+			}
+			if a.matchTitle != b.matchTitle {
+				if a.matchTitle {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(a.id, b.id)
+		})
+		for i, r := range ranked {
+			result[i] = r.match
+		}
+	}
 	return result, nil
 }
 
@@ -265,9 +290,10 @@ func (c *Client) AutoMatch(ctx context.Context, baseAddr, fileName string, durat
 	if err != nil || len(candidates) == 0 {
 		return nil, err
 	}
+	normFallback := normalizeQueryTitle(fallbackTitle)
 	var picked *Match
 	for _, candidate := range candidates {
-		if !strings.EqualFold(normalizeQueryTitle(candidate.AnimeTitle), normalizeQueryTitle(fallbackTitle)) || !matchesEpisode(candidate.EpisodeTitle, fallbackEpisode) {
+		if !strings.EqualFold(normalizeQueryTitle(candidate.AnimeTitle), normFallback) || !matchesEpisode(candidate.EpisodeTitle, fallbackEpisode) {
 			continue
 		}
 		if picked != nil {
@@ -335,8 +361,8 @@ func (c *Client) LoadComments(ctx context.Context, baseAddr, episodeID, tcMode, 
 			Text:        msg,
 		})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].TimeSeconds < out[j].TimeSeconds
+	slices.SortStableFunc(out, func(a, b Comment) int {
+		return cmp.Compare(a.TimeSeconds, b.TimeSeconds)
 	})
 	return out, nil
 }
@@ -384,6 +410,7 @@ func (c *Client) readJSON(req *http.Request, out any, limit int64) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
 		return statusError(resp.StatusCode)
 	}
 	reader := &io.LimitedReader{R: resp.Body, N: limit + 1}
@@ -393,6 +420,9 @@ func (c *Client) readJSON(req *http.Request, out any, limit int64) error {
 		if eof := decoder.Decode(new(json.RawMessage)); eof != io.EOF {
 			err = errors.New("trailing content")
 		}
+	}
+	if err != nil && req.Context().Err() != nil {
+		return req.Context().Err()
 	}
 	if reader.N == 0 {
 		return errors.New("弹幕源响应超过大小限制")
@@ -404,24 +434,26 @@ func (c *Client) readJSON(req *http.Request, out any, limit int64) error {
 }
 
 func parsePField(p string) (timeSec float64, mode string, color int, valid bool) {
-	parts := strings.SplitN(p, ",", 4)
-	t, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	first, rest, hasRest := strings.Cut(p, ",")
+	t, err := strconv.ParseFloat(strings.TrimSpace(first), 64)
 	if err != nil || t < 0 || math.IsNaN(t) || math.IsInf(t, 0) {
 		return 0, "", 0, false
 	}
 	mode = "scroll"
 	color = 0xFFFFFF
-	if len(parts) > 1 {
-		switch strings.TrimSpace(parts[1]) {
+	if hasRest {
+		second, rest2, hasThird := strings.Cut(rest, ",")
+		switch strings.TrimSpace(second) {
 		case "4":
 			mode = "bottom"
 		case "5":
 			mode = "top"
 		}
-	}
-	if len(parts) > 2 {
-		if clr, err := strconv.ParseUint(strings.TrimSpace(parts[2]), 10, 24); err == nil {
-			color = int(clr)
+		if hasThird {
+			third, _, _ := strings.Cut(rest2, ",")
+			if clr, err := strconv.ParseUint(strings.TrimSpace(third), 10, 24); err == nil {
+				color = int(clr)
+			}
 		}
 	}
 	return t, mode, color, true
@@ -507,10 +539,12 @@ func (f blockFilter) blocked(msg string) bool {
 	if len(f.literals) == 0 && len(f.regexes) == 0 {
 		return false
 	}
-	low := strings.ToLower(msg)
-	for _, kw := range f.literals {
-		if strings.Contains(low, kw) {
-			return true
+	if len(f.literals) > 0 {
+		low := strings.ToLower(msg)
+		for _, kw := range f.literals {
+			if strings.Contains(low, kw) {
+				return true
+			}
 		}
 	}
 	for _, re := range f.regexes {

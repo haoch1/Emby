@@ -24,7 +24,7 @@
 <section><h3>媒体信息</h3>
   <div class="inspector-group">
     <p class="detail">{badges.join(' · ') || '正在读取流媒体参数…'}</p>
-    <button class="choice" onclick={onTelemetry}>
+    <button type="button" class="choice" onclick={onTelemetry}>
       <span>详细流媒体参数</span><span class="accessory"><Icon name="info" size={14} /><Icon name="chevron-right" size={13} strokeWidth={2.2} /></span>
     </button>
   </div>
@@ -32,12 +32,12 @@
 <section><h3>解码与线路</h3>
   <div class="inspector-group">
     <InspectorControl kind="switch" label="硬件解码" checked={hw} onToggle={onHardware} />
-    <button class="choice" onclick={onLine}><span>切换播放线路</span><span class="accessory">{line || '当前服务器'}<Icon name="chevron-right" size={13} strokeWidth={2.2} /></span></button>
+    <button type="button" class="choice" onclick={onLine}><span>切换播放线路</span><span class="accessory">{line || '当前服务器'}<Icon name="chevron-right" size={13} strokeWidth={2.2} /></span></button>
   </div>
 </section>
 <section><h3>色彩管理</h3>
   <div class="inspector-group">
-    {#each controls as field}
+    {#each controls as field (field.key)}
       <InspectorControl kind="select" label={field.label} value={pipeline[field.key]} options={field.choices}
         onSelect={value => onPipeline({ ...pipeline, [field.key]: value })} />
     {/each}
@@ -50,10 +50,10 @@
 </section>
 <section><h3>色彩均衡</h3>
   <div class="inspector-group">
-    {#each eq as field}
+    {#each eq as field (field.key)}
       <InspectorControl kind="range" label={field.name} min={-100} max={100} step={1} value={picture[field.key]}
         onInput={value => onPicture({ ...picture, [field.key]: value })} />
     {/each}
-    <button class="choice" onclick={() => { onPipeline({ ...defaultPreferences.colorPipeline }); onPicture({ ...neutralPicture }); }}>恢复默认色彩</button>
+    <button type="button" class="choice" onclick={() => { onPipeline({ ...defaultPreferences.colorPipeline }); onPicture({ ...neutralPicture }); }}>恢复默认色彩</button>
   </div>
 </section>

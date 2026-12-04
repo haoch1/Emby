@@ -1,5 +1,23 @@
 <script module lang="ts">
   export type PlayerDrawerTab = 'episodes' | 'tracks' | 'style' | 'danmaku' | 'decoder';
+  export const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0] as const;
+
+  export function trackChromeHover(node: HTMLElement, onHover?: (hovering: boolean) => void) {
+    let callback = onHover;
+    const enter = () => callback?.(true);
+    const leave = () => callback?.(false);
+    node.addEventListener('pointerenter', enter);
+    node.addEventListener('pointerleave', leave);
+    return {
+      update(next?: (hovering: boolean) => void) {
+        callback = next;
+      },
+      destroy() {
+        node.removeEventListener('pointerenter', enter);
+        node.removeEventListener('pointerleave', leave);
+      },
+    };
+  }
 </script>
 
 <script lang="ts">
@@ -7,8 +25,6 @@
   import { formatPlayerClock } from '../../lib/utils/format';
   import Icon from '../ui/Icon.svelte';
   import TimelineScrubber from './TimelineScrubber.svelte';
-
-  const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 
   let {
     visible,
@@ -61,7 +77,6 @@
     chapters?: ChapterInfo[];
     heatmap?: number[];
     markers?: {
-      introStartSeconds?: number;
       introEndSeconds?: number;
       creditsStartSeconds?: number;
     };
@@ -102,25 +117,17 @@
   let speedButton: HTMLButtonElement;
 
   let shownTime = $derived(scrubPreview ?? currentTime);
+  let shownWholeSec = $derived(Number.isFinite(shownTime) && shownTime > 0 ? Math.floor(shownTime) : 0);
+  let remainingWholeSec = $derived(
+    duration > 0 && Number.isFinite(shownTime) ? Math.floor(Math.max(0, duration - shownTime)) : 0,
+  );
+  let leftClockText = $derived(formatPlayerClock(shownWholeSec));
   let rightClockText = $derived(
     showRemaining && duration > 0
-      ? '-' + formatPlayerClock(Math.max(0, duration - shownTime))
+      ? '-' + formatPlayerClock(remainingWholeSec)
       : formatPlayerClock(duration),
   );
   let stepLabel = $derived(Math.max(1, Math.round(seekStepSeconds)));
-
-  function trackHover(node: HTMLElement) {
-    const enter = () => onHoverChrome?.(true);
-    const leave = () => onHoverChrome?.(false);
-    node.addEventListener('pointerenter', enter);
-    node.addEventListener('pointerleave', leave);
-    return {
-      destroy() {
-        node.removeEventListener('pointerenter', enter);
-        node.removeEventListener('pointerleave', leave);
-      },
-    };
-  }
 </script>
 
 {#snippet skipIcon(forward: boolean)}
@@ -182,7 +189,13 @@
   </button>
 {/if}
 
-<div inert={!visible} class="hud-bottom tnum" class:visible aria-label="播放控制栏" use:trackHover>
+<div
+  inert={!visible}
+  class="hud-bottom tnum"
+  class:visible
+  aria-label="播放控制栏"
+  use:trackChromeHover={onHoverChrome}
+>
   {#if specBadges.length > 0}
     <div class="spec-strip" aria-label="视频参数">
       {#each specBadges as badge, idx (idx + ':' + badge)}
@@ -193,7 +206,7 @@
 
   <div class="control-capsule">
     <div class="scrubber-row">
-      <span class="clock-text">{formatPlayerClock(shownTime)}</span>
+      <span class="clock-text">{leftClockText}</span>
 
       <TimelineScrubber
         {currentTime}
@@ -320,6 +333,7 @@
             type="button"
             class="speed-pill"
             bind:this={speedButton}
+            aria-haspopup="true"
             aria-expanded={speedMenuOpen}
             class:active={speedMenuOpen || Math.abs(playbackRate - 1) > 0.01}
             aria-label="播放倍速"
@@ -356,6 +370,7 @@
           type="button"
           class="circle-trigger"
           class:active={activeDrawer === 'tracks' || hasSubtitlesActive}
+          aria-expanded={activeDrawer === 'tracks'}
           aria-label="音轨与双语字幕"
           title="音轨与字幕 (C 切换)"
           onclick={() => onOpenDrawer('tracks')}
@@ -367,6 +382,7 @@
           type="button"
           class="circle-trigger"
           class:active={activeDrawer === 'style'}
+          aria-expanded={activeDrawer === 'style'}
           aria-label="字幕样式与 VAD 自动对齐"
           title="字幕样式与 VAD 对齐"
           onclick={() => onOpenDrawer('style')}
@@ -390,6 +406,7 @@
           type="button"
           class="circle-trigger"
           class:active={activeDrawer === 'danmaku'}
+          aria-expanded={activeDrawer === 'danmaku'}
           aria-label="弹幕设置"
           title="弹幕设置"
           onclick={() => onOpenDrawer('danmaku')}
@@ -402,6 +419,7 @@
           class="circle-trigger"
           class:active={activeDrawer === 'decoder'}
           class:modified={decoderModified}
+          aria-expanded={activeDrawer === 'decoder'}
           aria-label="解码与显示信息"
           title="解码与显示信息"
           onclick={() => onOpenDrawer('decoder')}
@@ -413,6 +431,7 @@
           type="button"
           class="circle-trigger"
           class:active={activeDrawer === 'episodes'}
+          aria-expanded={activeDrawer === 'episodes'}
           aria-label="选集与章节"
           title="选集与章节"
           onclick={() => onOpenDrawer('episodes')}
@@ -425,6 +444,7 @@
         <button
           type="button"
           class="circle-trigger"
+          aria-pressed={fullscreen}
           aria-label={fullscreen ? '退出全屏' : '进入全屏'}
           title="全屏切换 (F)"
           onclick={onToggleFullscreen}
@@ -514,6 +534,7 @@
     border-radius: var(--r-sm);
     background: rgba(13, 15, 20, 0.62);
     backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border: 0.5px solid var(--hud-border);
     font-family: var(--font-mono);
     font-size: 10px;

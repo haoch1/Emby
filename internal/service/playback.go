@@ -315,13 +315,6 @@ func (a *App) updateReporting(p *playback, n mpv.Snapshot) {
 		start := e
 		start.action = "start"
 		p.report.enqueue(start)
-		watched := strings.TrimSpace(p.plan.SeriesName + " " + p.plan.EpisodeCode)
-		if watched == "" {
-			watched = p.plan.ItemName
-		}
-		if err := a.store.UpdateLastWatched(p.plan.ServerID, watched); err != nil {
-			a.log("WARN", "records", "无法保存最近观看信息")
-		}
 	} else {
 		e.EventName = progressEventName(p.lastReport, e)
 		if e.EventName == "TimeUpdate" && now.Sub(p.lastProgress) < 10*time.Second {

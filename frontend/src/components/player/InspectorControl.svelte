@@ -77,13 +77,16 @@
     event.preventDefault();
     event.stopPropagation();
   }
-</script>
 
-<svelte:window
-  onpointerdown={(e) => {
-    if (open && e.target instanceof Node && !container?.contains(e.target)) open = false;
-  }}
-/>
+  $effect(() => {
+    if (!open) return;
+    function onPointerDown(e: PointerEvent) {
+      if (e.target instanceof Node && !container?.contains(e.target)) open = false;
+    }
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  });
+</script>
 
 {#if control.kind === 'switch'}
   <button
@@ -108,7 +111,7 @@
       max={control.max}
       step={control.step}
       value={control.value}
-      style:--pct={(100 * (control.value - control.min)) / (control.max - control.min) + '%'}
+      style:--pct={(control.max > control.min ? Math.max(0, Math.min(100, (100 * (control.value - control.min)) / (control.max - control.min))) : 0) + '%'}
       onpointerdown={(e) => {
         if (control.kind === 'range' && control.onPreview) {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -302,7 +305,8 @@
     margin: 0 8px 8px;
     padding: 3px;
     border-radius: var(--r-md);
-    background: #191B22;
+    background: var(--hud-popover-bg);
+    border: 0.5px solid var(--hud-border-subtle);
   }
 
   .options button {

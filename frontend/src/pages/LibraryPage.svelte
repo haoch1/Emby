@@ -4,6 +4,7 @@
   import { mediaCache } from '../lib/stores/mediaCache';
   import { router } from '../lib/stores/router.svelte';
   import { sessionStore } from '../lib/stores/session.svelte';
+  import { mediaKey } from '../lib/utils/format';
   import { createRefreshSpin } from '../lib/utils/spin.svelte';
   import PosterCard from '../components/media/PosterCard.svelte';
   import PageHeader from '../components/shell/PageHeader.svelte';
@@ -53,6 +54,8 @@
   let hasActiveFilters = $derived(filter !== 'all' || Boolean(genre) || Boolean(year) || Boolean(query));
 
   let generation = 0;
+  let lastFacetsReload = 0;
+  let lastPageReload = 0;
   let retryPage: (() => void) | undefined;
   let scroll: HTMLElement;
   const pageSize = 60;
@@ -82,7 +85,8 @@
   $effect(() => {
     const id = library?.id;
     const sid = library?.serverId || sessionStore.session?.serverId || '';
-    void reload;
+    const force = reload !== lastFacetsReload;
+    lastFacetsReload = reload;
     let current = true;
     facetError = '';
     if (id) {
@@ -92,16 +96,18 @@
         genres = cached.value.genres ?? [];
         years = cached.value.years ?? [];
         facetsBusy = false;
+        if (cached.fresh && !force) {
+          return;
+        }
       } else {
         genres = [];
         years = [];
         facetsBusy = true;
       }
-      emby
-        .getLibraryFilters(id)
+      mediaCache.libraryFilters
+        .load(fKey, () => emby.getLibraryFilters(id), force)
         .then((page) => {
           if (current) {
-            mediaCache.libraryFilters.set(fKey, page);
             genres = page.genres ?? [];
             years = page.years ?? [];
           }
@@ -138,7 +144,8 @@
     const sid = library?.serverId || sessionStore.session?.serverId || '';
     const cacheKey = `${sid}:${JSON.stringify(options)}`;
     void sessionStore.dataRevision;
-    void reload;
+    const force = reload !== lastPageReload;
+    lastPageReload = reload;
     const version = ++generation;
     error = '';
     busy = false;
@@ -148,6 +155,10 @@
       count = cached.value.total;
       offset = cached.value.items.length;
       more = cached.value.items.length < cached.value.total;
+      if (cached.fresh && !force) {
+        scroll?.scrollTo({ top: 0 });
+        return;
+      }
     } else {
       items = [];
       count = 0;
@@ -199,7 +210,7 @@
           void fetchPage(generation);
         }
       },
-      { root: scroll, rootMargin: '240px' },
+      { root: scroll ?? null, rootMargin: '240px' },
     );
     observer.observe(node);
     return { destroy: () => observer.disconnect() };
@@ -313,7 +324,7 @@
       </div>
     {:else}
       <div class="grid">
-        {#each items as item, idx (item.id)}
+        {#each items as item, idx (mediaKey(item))}
           <div class="poster-cell">
             <PosterCard {item} fluid eager={idx < 8} onOpen={(i) => router.openDetail(i)} />
           </div>

@@ -15,3 +15,17 @@ func TestConvertChineseScripts(t *testing.T) {
 		t.Fatalf("t2s mismatch: %q", t2s)
 	}
 }
+
+func TestTablesHaveNoIdentityEntries(t *testing.T) {
+	for name, tbl := range map[string]map[rune]rune{"s2t": s2tTable, "t2s": t2sTable} {
+		for k, v := range tbl {
+			if k == v {
+				t.Fatalf("%s table contains identity rune %q", name, k)
+			}
+		}
+	}
+	// Prefix-skipping fast path preserves unchanged prefixes and converts suffixes.
+	if got := Convert("Hello 第1集 字幕测试", "s2t"); got != "Hello 第1集 字幕測試" {
+		t.Fatalf("prefix fast-path mismatch: %q", got)
+	}
+}

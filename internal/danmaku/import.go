@@ -1,11 +1,12 @@
 package danmaku
 
 import (
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"io"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,7 +22,12 @@ func ParseBilibiliXML(input, tcMode, blockSpec string) ([]Comment, error) {
 	}
 	decoder := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(input, "\ufeff")))
 	filter := compileBlockFilter(blockSpec)
+	convert := tcMode != "" && tcMode != "off"
 	comments := []Comment{}
+	var data struct {
+		Params string `xml:"p,attr"`
+		Text   string `xml:",chardata"`
+	}
 	var depth int
 	var validRoot bool
 	for {
@@ -44,10 +50,7 @@ func ParseBilibiliXML(input, tcMode, blockSpec string) ([]Comment, error) {
 			if depth != 2 || node.Name.Local != "d" {
 				continue
 			}
-			var data struct {
-				Params string `xml:"p,attr"`
-				Text   string `xml:",chardata"`
-			}
+			data.Params, data.Text = "", ""
 			if err := decoder.DecodeElement(&data, &node); err != nil {
 				return nil, err
 			}
@@ -57,10 +60,17 @@ func ParseBilibiliXML(input, tcMode, blockSpec string) ([]Comment, error) {
 				continue
 			}
 			original := strings.TrimSpace(data.Text)
-			comment.Text = textconv.Convert(original, tcMode)
-			if original == "" || filter.blocked(original) || (comment.Text != original && filter.blocked(comment.Text)) {
+			if original == "" || filter.blocked(original) {
 				continue
 			}
+			text := original
+			if convert {
+				text = textconv.Convert(original, tcMode)
+				if text != original && filter.blocked(text) {
+					continue
+				}
+			}
+			comment.Text = text
 			comments = append(comments, comment)
 		case xml.EndElement:
 			depth--
@@ -69,21 +79,30 @@ func ParseBilibiliXML(input, tcMode, blockSpec string) ([]Comment, error) {
 	if !validRoot {
 		return nil, errors.New("expected a Bilibili danmaku XML document")
 	}
-	sort.SliceStable(comments, func(i, j int) bool { return comments[i].TimeSeconds < comments[j].TimeSeconds })
+	slices.SortStableFunc(comments, func(a, b Comment) int { return cmp.Compare(a.TimeSeconds, b.TimeSeconds) })
 	return comments, nil
 }
 
 func bilibiliComment(params string) (Comment, bool) {
-	fields := strings.SplitN(params, ",", 5)
-	if len(fields) < 4 {
+	f0, rest, ok := strings.Cut(params, ",")
+	if !ok {
 		return Comment{}, false
 	}
-	at, err := strconv.ParseFloat(strings.TrimSpace(fields[0]), 64)
+	f1, rest, ok := strings.Cut(rest, ",")
+	if !ok {
+		return Comment{}, false
+	}
+	_, rest, ok = strings.Cut(rest, ",")
+	if !ok {
+		return Comment{}, false
+	}
+	f3, _, _ := strings.Cut(rest, ",")
+	at, err := strconv.ParseFloat(strings.TrimSpace(f0), 64)
 	if err != nil || at < 0 || math.IsNaN(at) || math.IsInf(at, 0) {
 		return Comment{}, false
 	}
 	var mode string
-	switch strings.TrimSpace(fields[1]) {
+	switch strings.TrimSpace(f1) {
 	case "1", "2", "3", "6":
 		mode = "scroll"
 	case "4":
@@ -93,7 +112,7 @@ func bilibiliComment(params string) (Comment, bool) {
 	default:
 		return Comment{}, false
 	}
-	color, err := strconv.ParseUint(strings.TrimSpace(fields[3]), 10, 24)
+	color, err := strconv.ParseUint(strings.TrimSpace(f3), 10, 24)
 	if err != nil {
 		color = 0xffffff
 	}

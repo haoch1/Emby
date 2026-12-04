@@ -19,9 +19,10 @@ const maxHLSTargetBytes = 24 << 10
 const maxHLSPlaylistBytes = 4 << 20
 
 func (s *Server) hlsURL(token, target string) string {
-	nonce := make([]byte, s.targetCipher.NonceSize())
-	_, _ = rand.Read(nonce)
-	sealed := s.targetCipher.Seal(nonce, nonce, []byte(target), []byte(token))
+	nonceSize := s.targetCipher.NonceSize()
+	buf := make([]byte, nonceSize, nonceSize+len(target)+s.targetCipher.Overhead())
+	_, _ = rand.Read(buf)
+	sealed := s.targetCipher.Seal(buf, buf, []byte(target), []byte(token))
 	return s.baseURL + "/s/" + token + "/hls/proxy?u=" + base64.RawURLEncoding.EncodeToString(sealed)
 }
 
@@ -185,7 +186,7 @@ func (s *Server) rewritePlaylist(playlist string, base *url.URL, token string) s
 			lines[i] = toProxy(trimmed)
 			continue
 		}
-		if !strings.HasPrefix(trimmed, "#EXT-X-") {
+		if !strings.HasPrefix(trimmed, "#EXT-X-") || !strings.Contains(line, `URI="`) {
 			continue
 		}
 		lines[i] = uriAttribute.ReplaceAllStringFunc(line, func(attribute string) string {

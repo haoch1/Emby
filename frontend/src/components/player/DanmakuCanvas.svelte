@@ -39,8 +39,14 @@
   } = $props();
 
   let canvas = $state<HTMLCanvasElement>();
-  let ordered = $derived.by(() => comments.some((c, i) => i > 0 && comments[i - 1].timeSeconds > c.timeSeconds)
-    ? [...comments].sort((a, b) => a.timeSeconds - b.timeSeconds) : comments);
+  let ordered = $derived.by(() => {
+    for (let i = 1; i < comments.length; i++) {
+      if (comments[i - 1].timeSeconds > comments[i].timeSeconds) {
+        return [...comments].sort((a, b) => a.timeSeconds - b.timeSeconds);
+      }
+    }
+    return comments;
+  });
 
   // Smooth 60fps clock interpolation for native-mpv (4Hz backend updates) and mock playback
   let clockBaseTime = 0;
@@ -48,6 +54,8 @@
   let clockPaused = false;
   let clockBuffering = false;
   let clockRate = 1;
+  let clockOffset = 0;
+  let nudge: (() => void) | null = null;
 
   $effect(() => {
     const pos = positionSeconds;
@@ -56,6 +64,8 @@
     clockPaused = paused;
     clockBuffering = buffering;
     clockRate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+    clockOffset = Number.isFinite(options.offsetSeconds) ? options.offsetSeconds : 0;
+    nudge?.();
   });
 
   function readLiveTime(now: number): number {
@@ -86,48 +96,55 @@
     prepareText: (raw: string) => string,
   ): Placement[] {
     const laneHeight = Math.round(fontSize * 1.42);
-    if (!lanes.length) return [];
+    const laneCount = lanes.length;
+    if (!laneCount) return [];
     const maxTextWidth = Math.max(60, width * 0.86);
     const result: Placement[] = [];
     const safeGap = fontSize * 1.6;
 
-    for (const entry of entries) {
-      if (!Number.isFinite(entry.timeSeconds) || entry.timeSeconds < 0 || !Number.isInteger(entry.color) ||
+    for (let idx = 0; idx < entries.length; idx++) {
+      const entry = entries[idx];
+      const t = entry.timeSeconds;
+      if (!Number.isFinite(t) || t < 0 || !Number.isInteger(entry.color) ||
           entry.color < 0 || entry.color > 0xffffff || typeof entry.text !== 'string') continue;
       // Crowded tracks discard most comments. Avoid text measurement when
       // every lane is still occupied at this timestamp.
-      if (entry.mode === 'scroll' ? lanes.every(lane => lane.freeAt > entry.timeSeconds)
-          : lanes.every(lane => lane.tailClearAt > entry.timeSeconds)) continue;
+      const scrolling = entry.mode === 'scroll';
+      let hasCandidateLane = false;
+      for (let lane = 0; lane < laneCount; lane++) {
+        if ((scrolling ? lanes[lane].freeAt : lanes[lane].tailClearAt) <= t) {
+          hasCandidateLane = true;
+          break;
+        }
+      }
+      if (!hasCandidateLane) continue;
       const text = prepareText(entry.text);
       if (!text) continue;
       const textWidth = Math.min(maxTextWidth, ctx.measureText(text).width);
       const color = '#' + entry.color.toString(16).padStart(6, '0');
 
-      if (entry.mode === 'scroll') {
-
+      if (scrolling) {
         // Total travel distance = width + textWidth; velocity v = (width + textWidth) / traverseSeconds
         const v = (width + textWidth) / traverseSeconds;
         const enterDuration = (textWidth + safeGap) / v;
         const arrivalAtLeft = width / v;
 
         let chosen = -1;
-        for (let lane = 0; lane < lanes.length; lane++) {
+        for (let lane = 0; lane < laneCount; lane++) {
           const state = lanes[lane];
           // Guarantee both: right edge has cleared AND new faster comment won't overtake tail before left exit
-          if (entry.timeSeconds >= state.freeAt && entry.timeSeconds + arrivalAtLeft >= state.tailClearAt) {
+          if (t >= state.freeAt && t + arrivalAtLeft >= state.tailClearAt) {
             chosen = lane;
             break;
           }
         }
         if (chosen < 0) continue;
 
-        lanes[chosen] = {
-          freeAt: entry.timeSeconds + enterDuration,
-          tailClearAt: entry.timeSeconds + traverseSeconds,
-        };
+        lanes[chosen].freeAt = t + enterDuration;
+        lanes[chosen].tailClearAt = t + traverseSeconds;
 
         result.push({
-          time: entry.timeSeconds,
+          time: t,
           duration: traverseSeconds,
           text,
           color,
@@ -136,12 +153,13 @@
           textWidth,
         });
       } else {
-        for (let i = 0; i < lanes.length; i++) {
-          const lane = entry.mode === 'bottom' ? lanes.length - 1 - i : i;
-          if (lanes[lane].tailClearAt > entry.timeSeconds) continue;
-          const until = entry.timeSeconds + STILL_SECONDS;
-          lanes[lane] = { freeAt: until, tailClearAt: until };
-          result.push({ time: entry.timeSeconds, duration: STILL_SECONDS, text, color,
+        for (let i = 0; i < laneCount; i++) {
+          const lane = entry.mode === 'bottom' ? laneCount - 1 - i : i;
+          if (lanes[lane].tailClearAt > t) continue;
+          const until = t + STILL_SECONDS;
+          lanes[lane].freeAt = until;
+          lanes[lane].tailClearAt = until;
+          result.push({ time: t, duration: STILL_SECONDS, text, color,
             y: topY + (lane + 0.82) * laneHeight, scrolling: false, textWidth });
           break;
         }
@@ -154,18 +172,27 @@
     const element = canvas;
     if (!element) return;
 
-
-    const opts = { ...options };
+    // Track only layout-affecting options so opacity/heatmap/offset/autoMatch changes
+    // never tear down the canvas or drop in-flight lane assignments.
+    const fontSizePref = options.fontSize;
+    const speedPref = options.speed;
+    const displayAreaPref = options.displayArea;
+    const maxLinesPref = options.maxLines;
+    const boldPref = options.bold;
+    const blockKeywordsPref = options.blockKeywords;
     const ratio = mediaRatio || 16 / 9;
     const conversion = convertTC;
-    const traverseSeconds = BASE_TRAVERSE_SECONDS / Math.max(0.25, opts.speed);
-    const { isBlocked } = compileDanmakuBlockFilter(opts.blockKeywords);
+    const traverseSeconds = BASE_TRAVERSE_SECONDS / Math.max(0.25, speedPref);
+    const maxLifetime = Math.max(traverseSeconds, STILL_SECONDS);
+    const { isBlocked } = compileDanmakuBlockFilter(blockKeywordsPref);
 
     const entries = ordered;
     function prepareText(raw: string) {
       const trimmed = raw.trim();
-      const converted = conversion === 'off' ? trimmed : convertCaptionText(trimmed, conversion);
-      return isBlocked(converted) ? '' : converted;
+      if (!trimmed || isBlocked(trimmed)) return '';
+      if (conversion === 'off') return trimmed;
+      const converted = convertCaptionText(trimmed, conversion);
+      return converted !== trimmed && isBlocked(converted) ? '' : converted;
     }
 
     const ctx = element.getContext('2d');
@@ -177,6 +204,7 @@
 
     let frame = 0;
     let dirty = true;
+    let hadDrawn = false;
     let placementsAt: (at: number) => Placement[] = () => [];
     let boxWidth = 0;
     let boxHeight = 0;
@@ -194,38 +222,58 @@
 
       stageWidth = Math.min(boxWidth, boxHeight * ratio);
       stageHeight = Math.min(boxHeight, boxWidth / ratio);
-      fontSize = Math.max(12, opts.fontSize * Math.min(1.4, stageHeight / 720));
+      fontSize = Math.max(12, fontSizePref * Math.min(1.4, stageHeight / 720));
       topY = Math.max(14, Math.min(stageHeight * 0.09, fontSize * 0.7));
-      bottomY = stageHeight * opts.displayArea;
+      bottomY = stageHeight * displayAreaPref;
 
       const dpr = window.devicePixelRatio || 1;
       element.width = Math.ceil(boxWidth * dpr);
       element.height = Math.ceil(boxHeight * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.font = `${opts.bold ? 650 : 500} ${fontSize}px "Segoe UI Variable Display", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif`;
+      ctx.font = `${boldPref ? 650 : 500} ${fontSize}px "Segoe UI Variable Display", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif`;
       ctx.lineWidth = Math.max(2.2, fontSize / 7.5);
       ctx.lineJoin = 'round';
       ctx.textBaseline = 'alphabetic';
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.86)';
 
-      const rows = Math.max(0, Math.min(opts.maxLines, Math.floor((bottomY - topY) / Math.round(fontSize * 1.42))));
+      const rows = Math.max(0, Math.min(maxLinesPref, Math.floor((bottomY - topY) / Math.round(fontSize * 1.42))));
       const lanes = Array.from({ length: rows }, () => ({ freeAt: -Infinity, tailClearAt: -Infinity }));
-      placementsAt = danmakuWindow(entries, Math.max(traverseSeconds, STILL_SECONDS),
+      placementsAt = danmakuWindow(entries, maxLifetime,
         () => { for (const lane of lanes) { lane.freeAt = -Infinity; lane.tailClearAt = -Infinity; } },
         batch => layoutComments(ctx, batch, stageWidth, fontSize, traverseSeconds, topY, lanes, prepareText));
       dirty = false;
+      hadDrawn = false;
       return true;
     }
 
     function paint(now: number) {
       if (!ctx) return;
       if (dirty && !resize()) return;
-      ctx.clearRect(0, 0, boxWidth, boxHeight);
 
       const current = readLiveTime(now);
-      const time = current - opts.offsetSeconds;
+      const time = current - clockOffset;
       const placements = placementsAt(time);
+      const startIdx = firstAt(placements, time - maxLifetime - 1);
 
+      let hasActive = false;
+      for (let i = startIdx; i < placements.length; i++) {
+        const item = placements[i];
+        const age = time - item.time;
+        if (age < 0) break;
+        if (age < item.duration) {
+          hasActive = true;
+          break;
+        }
+      }
+      if (!hasActive) {
+        if (hadDrawn) {
+          ctx.clearRect(0, 0, boxWidth, boxHeight);
+          hadDrawn = false;
+        }
+        return;
+      }
+
+      ctx.clearRect(0, 0, boxWidth, boxHeight);
       ctx.save();
       ctx.translate((boxWidth - stageWidth) / 2, (boxHeight - stageHeight) / 2);
       ctx.beginPath();
@@ -234,7 +282,8 @@
 
       const maxTextWidth = Math.max(60, stageWidth * 0.86);
       let shown = 0;
-      const startIdx = firstAt(placements, time - Math.max(traverseSeconds, STILL_SECONDS) - 1);
+      let lastAlign: CanvasTextAlign | '' = '';
+      let lastFill = '';
 
       for (let i = startIdx; i < placements.length && shown < 120; i++) {
         const item = placements[i];
@@ -247,14 +296,22 @@
           ? stageWidth - progress * (stageWidth + item.textWidth)
           : stageWidth / 2;
 
-        ctx.textAlign = item.scrolling ? 'left' : 'center';
-        ctx.fillStyle = item.color;
+        const align: CanvasTextAlign = item.scrolling ? 'left' : 'center';
+        if (align !== lastAlign) {
+          ctx.textAlign = align;
+          lastAlign = align;
+        }
+        if (item.color !== lastFill) {
+          ctx.fillStyle = item.color;
+          lastFill = item.color;
+        }
         ctx.strokeText(item.text, x, item.y, maxTextWidth);
         ctx.fillText(item.text, x, item.y, maxTextWidth);
         shown++;
       }
 
       ctx.restore();
+      hadDrawn = shown > 0;
     }
 
     function shouldKeepAnimating(): boolean {
@@ -281,27 +338,22 @@
       schedule();
     }
 
+    nudge = schedule;
     const observer = new ResizeObserver(invalidate);
     observer.observe(element);
 
     window.addEventListener('resize', invalidate);
-    element.addEventListener('danmaku-nudge', schedule);
     document.addEventListener('visibilitychange', schedule);
     schedule();
 
     return () => {
+      if (nudge === schedule) nudge = null;
       cancelAnimationFrame(frame);
       observer.disconnect();
-      element.removeEventListener('danmaku-nudge', schedule);
       window.removeEventListener('resize', invalidate);
       document.removeEventListener('visibilitychange', schedule);
       ctx.clearRect(0, 0, boxWidth, boxHeight);
     };
-  });
-
-  $effect(() => {
-    void [positionSeconds, paused, buffering, playbackRate];
-    canvas?.dispatchEvent(new Event('danmaku-nudge'));
   });
 </script>
 

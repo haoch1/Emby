@@ -16,7 +16,6 @@ type Capabilities struct {
 }
 
 func (c Capabilities) Available() bool { return c.DLLFound && c.Error == "" && c.APIVersion != 0 }
-func Available() bool                  { return Probe().Available() }
 
 type OpenRequest struct {
 	WID             uintptr

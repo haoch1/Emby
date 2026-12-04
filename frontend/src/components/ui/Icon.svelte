@@ -35,9 +35,7 @@
     | 'edit'
     | 'filter'
     | 'sort'
-    | 'clipboard'
     | 'star'
-    | 'arrow-up-right'
     | 'skip-back'
     | 'skip-forward'
     | 'volume-high'
@@ -221,18 +219,12 @@
     <path d="M4.2 5.5h15.6l-5.8 6.9v5.4l-4 1.9v-7.3Z" />
   {:else if name === 'sort'}
     <path d="M7.5 5.5v13m0 0-3-3m3 3 3-3M16.5 18.5v-13m0 0-3 3m3-3 3 3" />
-  {:else if name === 'clipboard'}
-    <rect x="5.5" y="5" width="13" height="15.2" rx="2.2" />
-    <path d="M9 5V3.9a.9.9 0 0 1 .9-.9h4.2a.9.9 0 0 1 .9.9V5" />
-    <path d="M9 11.2h6M9 14.8h4" />
   {:else if name === 'star'}
     <path
       d="m12 3.6 2.55 5.2 5.7.83-4.12 4.02.97 5.68L12 16.65l-5.1 2.68.97-5.68-4.12-4.02 5.7-.83Z"
       fill={filled ? 'currentColor' : 'none'}
       stroke={filled ? 'none' : 'currentColor'}
     />
-  {:else if name === 'arrow-up-right'}
-    <path d="M7.5 16.5 16.5 7.5M9.5 7.5h7v7" />
   {:else if name === 'skip-back'}
     <path d="M6 5.8v12.4" />
     <path

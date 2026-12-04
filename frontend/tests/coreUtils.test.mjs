@@ -18,8 +18,6 @@ import {
   formatResolutionBadge,
   formatVideoCodecBadge,
   formatWireSpeedMBs,
-  isPlayable,
-  itemKindLabel,
   latencyClass,
   localizePersonRole,
   mediaKey,
@@ -43,8 +41,6 @@ test('media identity and episode formatters produce expected strings', () => {
     episodeDetail({ id: 'e3', type: 'Episode', seasonNumber: 1, episodeNumber: 3, seriesName: 'Andor', name: 'Reckoning' }),
     '第 1 季 · 第 3 集 · Reckoning',
   );
-  assert.equal(isPlayable({ type: 'Movie' }), true);
-  assert.equal(isPlayable({ type: 'Series' }), false);
 });
 
 test('duration, progress, clock, and cinema telemetry formatters stay consistent', () => {
@@ -83,7 +79,6 @@ test('duration, progress, clock, and cinema telemetry formatters stay consistent
   assert.equal(latencyClass(140), 'warn');
   assert.equal(latencyClass(320), 'bad');
   assert.equal(latencyClass(null), 'idle');
-  assert.equal(itemKindLabel('Series'), '剧集');
   assert.equal(localizePersonRole({ type: 'Director' }), '导演');
 });
 

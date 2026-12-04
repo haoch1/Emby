@@ -9,6 +9,7 @@
     type DanmakuComment,
     type MediaItem,
     type PlaybackTelemetry,
+    type Preferences,
     type SubtitleStyleConfig,
   } from '../../lib/api';
   import { playerStore, type ActivePlayback } from '../../lib/stores/player.svelte';
@@ -30,7 +31,7 @@
   import DanmakuDrawer from './DanmakuDrawer.svelte';
   import DecoderVideoDrawer, { neutralPicture, type PictureAdjustment } from './DecoderVideoDrawer.svelte';
   import EpisodesChaptersDrawer from './EpisodesChaptersDrawer.svelte';
-  import PlayerBottomBar, { type PlayerDrawerTab } from './PlayerBottomBar.svelte';
+  import PlayerBottomBar, { SPEED_PRESETS, type PlayerDrawerTab } from './PlayerBottomBar.svelte';
   import PlayerDrawer from './PlayerDrawer.svelte';
   import PlayerTopBar from './PlayerTopBar.svelte';
   import TelemetryHUD from './TelemetryHUD.svelte';
@@ -93,9 +94,9 @@
         if (id === active.item.seasonId) episodes = rows ?? [];
       }
     } catch (err) {
-      if (request === seasonRequest) episodeError = errorMessage(err);
+      if (isCurrent() && request === seasonRequest) episodeError = errorMessage(err);
     } finally {
-      if (request === seasonRequest) loadingEpisodes = false;
+      if (isCurrent() && request === seasonRequest) loadingEpisodes = false;
     }
   }
 
@@ -140,6 +141,12 @@
   let pictureRevision = 0;
   let styleDraft = $state<SubtitleStyleConfig | null>(null);
   let style = $derived(styleDraft ?? preferencesStore.prefs.subtitle);
+  let danmakuDraft = $state<Partial<Preferences['danmaku']> | null>(null);
+  let danmakuOptions = $derived(
+    danmakuDraft
+      ? { ...preferencesStore.prefs.danmaku, ...danmakuDraft }
+      : preferencesStore.prefs.danmaku,
+  );
   let alignment = $state({ busy: false, summary: '', undo: false });
   let savedDelays: [number, number] | null = null;
   let imported = $state<Record<number, PreviewCue[]>>({});
@@ -262,7 +269,9 @@
     if (held || failure || !isCurrent()) return;
     held = kind;
     ignoreClick = false;
+    clearTimeout(holdTimer);
     holdTimer = setTimeout(() => {
+      if (!isCurrent()) return;
       oldRate = snap.speed;
       turbo = true;
       ignoreClick = true;
@@ -298,6 +307,7 @@
       return;
     }
     if (e.detail === 1) {
+      clearTimeout(clickTimer);
       clickTimer = setTimeout(() => void command('toggle-pause'), 245);
     } else {
       clearTimeout(clickTimer);
@@ -330,7 +340,6 @@
       return;
     }
 
-    const rates = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
     switch (key) {
       case ' ':
         void command('toggle-pause');
@@ -343,7 +352,7 @@
         break;
       case 'arrowup':
       case 'arrowdown': {
-        const vol = Math.min(100, Math.max(0, snap.volume + (key === 'arrowup' ? 5 : -5)));
+        const vol = Math.round(Math.min(100, Math.max(0, snap.volume + (key === 'arrowup' ? 5 : -5))));
         changeVolume(vol);
         hint(`音量 ${vol}%`);
         break;
@@ -361,17 +370,27 @@
         telemetry = !telemetry;
         break;
       case '[':
-      case ']':
-        void command(
-          'set-speed',
-          key === ']'
-            ? rates.find((r) => r > snap.speed) ?? 3
-            : [...rates].reverse().find((r) => r < snap.speed) ?? 0.5,
-        );
+      case ']': {
+        let nextRate: number = key === ']' ? SPEED_PRESETS[SPEED_PRESETS.length - 1] : SPEED_PRESETS[0];
+        if (key === ']') {
+          const found = SPEED_PRESETS.find((r) => r > snap.speed + 0.01);
+          if (found !== undefined) nextRate = found;
+        } else {
+          for (let i = SPEED_PRESETS.length - 1; i >= 0; i--) {
+            if (SPEED_PRESETS[i] < snap.speed - 0.01) {
+              nextRate = SPEED_PRESETS[i];
+              break;
+            }
+          }
+        }
+        void command('set-speed', nextRate);
         break;
+      }
       case 'c': {
         const ids = [0, ...(snap.subtitleTracks ?? []).map((t) => t.id)];
-        void command('set-sub-primary', ids[(ids.indexOf(snap.primarySubId) + 1) % ids.length]);
+        const currentId = snap.primarySubId <= 0 ? 0 : snap.primarySubId;
+        const idx = ids.indexOf(currentId);
+        void command('set-sub-primary', ids[(idx + 1) % ids.length]);
         break;
       }
       case 'n':
@@ -388,6 +407,7 @@
   }
 
   let queuedStyle: SubtitleStyleConfig | null = null;
+  let lastAppliedStyleKey = '';
   let writingStyle = false;
   async function flushStyle() {
     if (writingStyle || !isCurrent()) return;
@@ -396,10 +416,15 @@
       while (queuedStyle && isCurrent()) {
         const next = queuedStyle;
         queuedStyle = null;
-        await playerStore.applySubtitleStyle(next);
+        const key = JSON.stringify(next);
+        if (key === lastAppliedStyleKey) continue;
+        try {
+          await playerStore.applySubtitleStyle(next);
+          lastAppliedStyleKey = key;
+        } catch (err) {
+          report(err);
+        }
       }
-    } catch (err) {
-      report(err);
     } finally {
       writingStyle = false;
     }
@@ -418,7 +443,12 @@
 
   function editStyle(next: SubtitleStyleConfig, commit: boolean) {
     styleDraft = commit ? null : next;
-    if (commit) void preferencesStore.set('subtitle', next).catch(report);
+    if (commit) void preferencesStore.setGroup('subtitle', next).catch(report);
+  }
+
+  function editDanmaku(patch: Partial<Preferences['danmaku']>, commit: boolean) {
+    danmakuDraft = commit ? null : { ...danmakuDraft, ...patch };
+    if (commit) void preferencesStore.setGroup('danmaku', patch).catch(report);
   }
 
   async function align(mode: 'dual' | 'audio' | 'undo') {
@@ -465,9 +495,9 @@
         }
       }
     } catch (err) {
-      alignment.summary = errorMessage(err);
+      if (isCurrent()) alignment.summary = errorMessage(err);
     } finally {
-      alignment.busy = false;
+      if (isCurrent()) alignment.busy = false;
     }
   }
 
@@ -541,14 +571,36 @@
     ].filter((s): s is string => Boolean(s)),
   );
 
-  let skip = $derived.by(() => {
+  let hasNextEpisode = $derived(index >= 0 && index < queue.length - 1);
+  let decoderModified = $derived.by(() => {
+    const p = preferencesStore.prefs.colorPipeline;
+    const d = defaultPreferences.colorPipeline;
+    return (
+      p.dynamicRange !== d.dynamicRange ||
+      p.toneMapping !== d.toneMapping ||
+      p.rangeBoost !== d.rangeBoost ||
+      p.colorMode !== d.colorMode ||
+      p.deinterlace !== d.deinterlace ||
+      picture.aspect !== neutralPicture.aspect ||
+      picture.brightness !== neutralPicture.brightness ||
+      picture.contrast !== neutralPicture.contrast ||
+      picture.saturation !== neutralPicture.saturation ||
+      picture.gamma !== neutralPicture.gamma
+    );
+  });
+  let timelineMarkers = $derived({
+    introEndSeconds: session.skipIntroEnd ?? undefined,
+    creditsStartSeconds: session.skipOutroStart ?? undefined,
+  });
+
+  let skipKind = $derived.by<'intro' | 'outro' | null>(() => {
     if (
       session.skipIntroEnd != null &&
       session.skipIntroEnd > 0 &&
       playbackTime >= (session.skipIntroStart ?? 0) &&
       playbackTime < session.skipIntroEnd
     ) {
-      return { label: '跳过片头', isOutro: false };
+      return 'intro';
     }
     if (
       session.skipOutroStart != null &&
@@ -556,13 +608,17 @@
       playbackTime >= session.skipOutroStart &&
       playbackTime < duration
     ) {
-      return {
-        label: index >= 0 && queue[index + 1] ? '跳过片尾 · 下一集' : '跳过片尾',
-        isOutro: true,
-      };
+      return 'outro';
     }
     return null;
   });
+  let skip = $derived(
+    skipKind === 'intro'
+      ? { label: '跳过片头', isOutro: false }
+      : skipKind === 'outro'
+        ? { label: hasNextEpisode ? '跳过片尾 · 下一集' : '跳过片尾', isOutro: true }
+        : null,
+  );
 
   let skippedIntro = false;
   let skippedOutro = false;
@@ -601,10 +657,11 @@
     const rate = snap.speed;
     const stopped = snap.paused || snap.seeking || snap.buffering || snap.ended || Boolean(failure);
     const end = duration;
+    const smooth = isDemoMode || visible;
+    playbackTime = pos;
+    if (stopped || !smooth) return;
     const anchor = performance.now();
     let raf = 0;
-    playbackTime = pos;
-    if (stopped) return;
     function frame(now: number) {
       playbackTime = Math.min(end || Infinity, pos + ((now - anchor) * rate) / 1000);
       raf = requestAnimationFrame(frame);
@@ -685,8 +742,12 @@
       selectedSeason = active.item.seasonId ?? '';
       void emby
         .getSeasons(active.item.seriesId)
-        .then((rows) => (seasons = rows ?? []))
-        .catch((err) => (episodeError = errorMessage(err)));
+        .then((rows) => {
+          if (isCurrent()) seasons = rows ?? [];
+        })
+        .catch((err) => {
+          if (isCurrent()) episodeError = errorMessage(err);
+        });
       if (!active.episodesQueue.length && selectedSeason) void selectSeason(selectedSeason);
     }
     return () => {
@@ -734,7 +795,7 @@
     }}
     oncontextmenu={(e) => e.preventDefault()}
     onpointerdown={(e) => {
-      if (e.button === 0 || e.button === 2) {
+      if (!drawer && (e.button === 0 || e.button === 2)) {
         e.currentTarget.setPointerCapture(e.pointerId);
         hold('mouse');
       }
@@ -744,13 +805,13 @@
   {#if dmEnabled && !failure && !waiting}
     <DanmakuCanvas
       {comments}
-      options={preferencesStore.prefs.danmaku}
+      options={danmakuOptions}
       positionSeconds={snap.positionSeconds}
       paused={snap.paused || Boolean(snap.ended)}
       buffering={snap.buffering || snap.seeking}
       playbackRate={snap.speed}
       mediaRatio={isDemoMode ? 2.39 : stats.width && stats.height ? stats.width / stats.height : 16 / 9}
-      convertTC={preferencesStore.prefs.danmaku.zhConvert}
+      convertTC={danmakuOptions.zhConvert}
     />
   {/if}
 
@@ -809,12 +870,9 @@
     {duration}
     bufferedSeconds={snap.bufferedSeconds}
     {chapters}
-    markers={{
-      introEndSeconds: session.skipIntroEnd ?? undefined,
-      creditsStartSeconds: session.skipOutroStart ?? undefined,
-    }}
+    markers={timelineMarkers}
     {heatmap}
-    showHeatmap={preferencesStore.prefs.danmaku.showHeatmap}
+    showHeatmap={danmakuOptions.showHeatmap}
     seekStepSeconds={preferencesStore.prefs.seekStepSeconds}
     volume={snap.volume / 100}
     muted={snap.muted}
@@ -822,11 +880,9 @@
     fullscreen={isDemoMode ? browserFull : uiStore.windowState.fullscreen}
     danmakuEnabled={dmEnabled}
     hasSubtitlesActive={snap.primarySubId > 0 || snap.secondarySubId > 0}
-    decoderModified={JSON.stringify(preferencesStore.prefs.colorPipeline) !==
-      JSON.stringify(defaultPreferences.colorPipeline) ||
-      JSON.stringify(picture) !== JSON.stringify(neutralPicture)}
+    {decoderModified}
     canPrevEpisode={index > 0}
-    canNextEpisode={index >= 0 && index < queue.length - 1}
+    canNextEpisode={hasNextEpisode}
     activeDrawer={drawer}
     skipBanner={!failure && !drawer ? skip : null}
     episodeBusy={playerStore.episodeBusy}
@@ -895,6 +951,8 @@
           title={active.item.seriesName || active.item.name}
           enabled={dmEnabled}
           onToggle={toggleDanmaku}
+          options={danmakuOptions}
+          onOptions={editDanmaku}
         />
       {:else}
         <EpisodesChaptersDrawer
@@ -904,6 +962,7 @@
           selectedSeasonId={selectedSeason}
           onSelectSeason={selectSeason}
           {chapters}
+          currentChapterIndex={snap.currentChapter ?? -1}
           currentTime={playbackTime}
           episodesLoading={loadingEpisodes}
           episodesError={episodeError}
@@ -956,9 +1015,10 @@
   .hint,
   .loading {
     color: #FFFFFF;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 0.5px solid var(--hud-border);
     background: var(--hud-surface-elevated);
     backdrop-filter: blur(28px) saturate(145%);
+    -webkit-backdrop-filter: blur(28px) saturate(145%);
     box-shadow: 0 18px 54px rgba(0, 0, 0, 0.5), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
   }
 

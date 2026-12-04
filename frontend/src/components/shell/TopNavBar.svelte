@@ -1,12 +1,11 @@
 <script lang="ts">
   import { Popover } from 'bits-ui';
-  import { emby, errorMessage, type ServerProfile } from '../../lib/api';
+  import { errorMessage } from '../../lib/api';
   import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { router, type TabId } from '../../lib/stores/router.svelte';
   import { sessionStore } from '../../lib/stores/session.svelte';
   import { uiStore } from '../../lib/stores/ui.svelte';
   import { createRefreshSpin } from '../../lib/utils/spin.svelte';
-  import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import ServerBadge from '../ui/ServerBadge.svelte';
   import ServerPanel from './ServerPanel.svelte';
@@ -21,10 +20,6 @@
   const spin = createRefreshSpin(() => sessionStore.refreshing);
 
   let serverPopoverOpen = $state(false);
-  let pendingDelete = $state<ServerProfile | null>(null);
-  let confirmOpen = $state(false);
-  let deleting = $state(false);
-
   let activeServer = $derived(sessionStore.activeServer);
 
   function refreshAll() {
@@ -42,7 +37,6 @@
       }
       const target = sessionStore.activeServer ?? sessionStore.servers[0];
       if (target) {
-        preferencesStore.touchServerUsed(target.id);
         void sessionStore
           .openServer(target.id)
           .catch((err) => uiStore.showToast(errorMessage(err), 'error'));
@@ -52,28 +46,6 @@
       return;
     }
     router.selectTab(id);
-  }
-
-  function requestDelete(server: ServerProfile) {
-    serverPopoverOpen = false;
-    pendingDelete = server;
-    confirmOpen = true;
-  }
-
-  async function confirmDelete() {
-    if (!pendingDelete || deleting) return;
-    deleting = true;
-    try {
-      const id = pendingDelete.id;
-      await emby.deleteServer(id);
-      confirmOpen = false;
-      pendingDelete = null;
-      await sessionStore.bootstrap();
-    } catch (err) {
-      uiStore.showToast(errorMessage(err), 'error');
-    } finally {
-      deleting = false;
-    }
   }
 </script>
 
@@ -128,7 +100,6 @@
             <ServerPanel
               inPopover
               onSelect={() => (serverPopoverOpen = false)}
-              onDelete={requestDelete}
             />
           </Popover.Content>
         </Popover.Portal>
@@ -198,17 +169,6 @@
   </div>
 </header>
 
-<ConfirmDialog
-  bind:open={confirmOpen}
-  title="删除服务器？"
-  description={`确定要从此设备移除「${pendingDelete?.name ?? ''}」的连接信息吗？`}
-  confirmLabel="删除服务器"
-  danger
-  busy={deleting}
-  onConfirm={() => void confirmDelete()}
-  onCancel={() => (pendingDelete = null)}
-/>
-
 <style>
   .top-nav {
     display: grid;
@@ -257,8 +217,8 @@
     border: 1px solid var(--glass-border);
     color: var(--ink-1);
     box-shadow: var(--glass-shadow);
-    backdrop-filter: blur(26px) saturate(195%);
-    -webkit-backdrop-filter: blur(26px) saturate(195%);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
     flex-shrink: 0;
     transition:
       background-color var(--dur-fast) var(--ease-out),
@@ -291,8 +251,8 @@
     color: var(--ink-1);
     font-size: 13px;
     font-weight: 650;
-    backdrop-filter: blur(26px) saturate(195%);
-    -webkit-backdrop-filter: blur(26px) saturate(195%);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
     transition:
       background-color var(--dur-fast) var(--ease-out),
       border-color var(--dur-fast) var(--ease-out),
@@ -348,8 +308,8 @@
     background: var(--glass-sheen), var(--glass-bg);
     border: 1px solid var(--glass-border);
     box-shadow: var(--glass-shadow);
-    backdrop-filter: blur(26px) saturate(195%);
-    -webkit-backdrop-filter: blur(26px) saturate(195%);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
   }
 
   .center-pill-btn {
@@ -403,8 +363,8 @@
     border: 1px solid var(--glass-border);
     color: var(--ink-2);
     box-shadow: var(--glass-shadow);
-    backdrop-filter: blur(26px) saturate(195%);
-    -webkit-backdrop-filter: blur(26px) saturate(195%);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
     transition:
       background-color var(--dur-fast) var(--ease-out),
       border-color var(--dur-fast) var(--ease-out),

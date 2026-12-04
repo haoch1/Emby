@@ -221,3 +221,18 @@ func TestMapRawItemRestrictsUnplayedCountToContainers(t *testing.T) {
 		}
 	}
 }
+
+func TestArtworkURLFastPathMatchesQueryEscaping(t *testing.T) {
+	if got := artworkURL("srv 1", "item/2", "primary", "tag+a b", 480); got != "/artwork/srv%201/item%2F2/primary?maxWidth=480&tag=tag%2Ba+b" {
+		t.Fatalf("escaped artworkURL = %q", got)
+	}
+	if got := artworkURL("s1", "i1", "backdrop", "", 1280); got != "/artwork/s1/i1/backdrop?maxWidth=1280" {
+		t.Fatalf("width-only artworkURL = %q", got)
+	}
+	if got := artworkURL("s1", "i1", "logo", "t1", 0); got != "/artwork/s1/i1/logo?tag=t1" {
+		t.Fatalf("tag-only artworkURL = %q", got)
+	}
+	if got := artworkURL("s1", "i1", "thumb", "", 0); got != "/artwork/s1/i1/thumb" {
+		t.Fatalf("bare artworkURL = %q", got)
+	}
+}

@@ -119,11 +119,6 @@
       onchange={(v) => void save('theme', v)}
     />
   </SettingsRow>
-  <ToggleRow
-    label="折叠侧栏"
-    checked={p.sidebarCollapsed}
-    onchange={(v) => void save('sidebarCollapsed', v)}
-  />
 </SettingsSection>
 
 <SettingsSection title="首页与海报">

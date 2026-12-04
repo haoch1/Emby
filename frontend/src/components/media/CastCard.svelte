@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { PersonInfo } from '../../lib/api/types';
+  import { cardArtwork } from '../../lib/utils/cardArtwork.svelte';
   import { localizePersonRole } from '../../lib/utils/format';
 
   let {
@@ -10,19 +11,19 @@
     onclick?: (person: PersonInfo) => void;
   } = $props();
 
-  let failedUrl = $state('');
+  const portraitImg = cardArtwork(() => [person.primaryImageUrl], 320);
   let roleLabel = $derived(localizePersonRole(person));
 </script>
 
 {#snippet portrait()}
   <div class="cast-portrait">
-    {#if person.primaryImageUrl && person.primaryImageUrl !== failedUrl}
+    {#if portraitImg.src}
       <img
-        src={person.primaryImageUrl}
+        src={portraitImg.src}
         alt=""
         loading="lazy"
         decoding="async"
-        onerror={() => (failedUrl = person.primaryImageUrl ?? '')}
+        onerror={portraitImg.onerror}
       />
     {:else}
       <div class="cast-silhouette" aria-hidden="true">

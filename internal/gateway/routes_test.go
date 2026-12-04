@@ -364,6 +364,77 @@ func TestRawPGSRangeIsBytePreserving(t *testing.T) {
 	}
 }
 
+func TestCanceledSeekPreservesRedirectCache(t *testing.T) {
+	var redirectHits atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Range") {
+		case "bytes=0-0":
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Content-Range", "bytes 0-0/1024")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, "A")
+		case "bytes=100-199":
+			close(started)
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		default:
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Content-Range", "bytes 200-203/1024")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, "DATA")
+		}
+	}))
+	defer cdn.Close()
+	defer close(release)
+
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHits.Add(1)
+		http.Redirect(w, r, cdn.URL+"/movie.mp4", http.StatusFound)
+	}))
+	defer embySrv.Close()
+
+	gw, err := Start(netx.NewManager(netx.Policy{Enable302Cache: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	reg := gw.Register(media.PlaybackPlan{UpstreamURL: embySrv.URL + "/stream"}, "off")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	req1, _ := http.NewRequestWithContext(ctx, http.MethodGet, reg.StreamURL, nil)
+	req1.Header.Set("Range", "bytes=100-199")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := http.DefaultClient.Do(req1)
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-started
+	cancel()
+	<-done
+
+	req2, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, reg.StreamURL, nil)
+	req2.Header.Set("Range", "bytes=200-203")
+	resp, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || string(body) != "DATA" {
+		t.Fatalf("second range: status=%d body=%q err=%v", resp.StatusCode, body, err)
+	}
+	if hits := redirectHits.Load(); hits != 1 {
+		t.Fatalf("canceled seek invalidated 302 redirect cache: got %d upstream redirect hits, want 1", hits)
+	}
+}
+
 func getBody(t *testing.T, target string, status int) []byte {
 	t.Helper()
 	resp, err := http.Get(target)

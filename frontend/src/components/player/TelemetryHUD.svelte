@@ -5,10 +5,14 @@
   let { stats, badges, line, onClose }: {
     stats: Partial<PlaybackTelemetry>; badges: string[]; line: string; onClose: () => void;
   } = $props();
+  let specSummary = $derived.by(() => {
+    const start = badges[0] === 'HW' || badges[0] === 'SW' ? 1 : 0;
+    return badges.slice(start, start + 4).join(' · ');
+  });
   let rows = $derived([
     ['渲染', isDemoMode ? '影院演示' : 'libmpv · DirectComposition'],
     ['解码方式', stats.hwdecCurrent],
-    ['视频规格', badges.slice(1, 5).join(' · ')],
+    ['视频规格', specSummary],
     ['输出尺寸', stats.width && stats.height ? stats.width + ' × ' + stats.height : ''],
     ['视频码率', formatBitrateBadge(stats.videoBitrateKbps, true)],
     ['色调映射', stats.toneMapping],
@@ -21,8 +25,8 @@
 </script>
 <aside class="telemetry-hud tnum" aria-label="媒体流遥测信息">
   <header class="telemetry-head"><div class="telemetry-title"><strong>媒体遥测</strong><span class="hotkey-chip">I</span></div>
-    <button class="tele-close" aria-label="关闭遥测" onclick={onClose}><Icon name="x" size={13} /></button></header>
-  <div class="telemetry-grid">{#each rows as row}
+    <button type="button" class="tele-close" aria-label="关闭遥测" onclick={onClose}><Icon name="x" size={13} /></button></header>
+  <div class="telemetry-grid">{#each rows as row (row[0])}
     <div class="tele-row"><span>{row[0]}</span><strong>{row[1] || '—'}</strong></div>
   {/each}</div>
 </aside>
@@ -38,11 +42,11 @@
     border-radius: 20px;
     max-height: calc(100% - 130px);
     overflow-y: auto;
-    background: rgba(18,19,24,.84);
+    background: var(--hud-surface-elevated);
     backdrop-filter: blur(36px) saturate(165%);
     -webkit-backdrop-filter: blur(36px) saturate(165%);
-    border: .5px solid rgba(255,255,255,.13);
-    box-shadow: 0 24px 64px #0008, inset 0 .5px 0 #ffffff26;
+    border: 0.5px solid var(--hud-border);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.54), inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
     color: #ffffff;
     font-size: 11.5px;
     pointer-events: auto;

@@ -154,9 +154,8 @@ func AlignPlayback(ctx context.Context, req AlignmentRequest) (DualSubtitleSyncR
 		}
 	}
 	if primaryMethod == "" && (req.IntroEndSeconds > 0 || req.SecondaryText == "") {
-		onset := alignOnset(ctx, primary, req.IntroEndSeconds)
-		if onset.Method == "chapter-onset" {
-			primaryFit.offset, primaryFit.confidence, primaryMethod = onset.OffsetSeconds, min(.50, onset.Confidence), onset.Method
+		if offset, conf, ok := alignOnset(ctx, primary, req.IntroEndSeconds); ok {
+			primaryFit.offset, primaryFit.confidence, primaryMethod = offset, min(.50, conf), "chapter-onset"
 		}
 	}
 	if err := ctx.Err(); err != nil {

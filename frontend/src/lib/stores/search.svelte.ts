@@ -5,6 +5,7 @@ export type SearchKind = 'all' | 'movie' | 'series' | 'person';
 const HISTORY_KEY = 'emby.search.history';
 
 function readStoredHistory(): string[] {
+  if (typeof localStorage === 'undefined') return [];
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]');
     return Array.isArray(raw) ? raw.filter((s): s is string => typeof s === 'string').slice(0, 20) : [];
@@ -22,6 +23,7 @@ class SearchStore {
 
   private persistHistory(items: string[]) {
     this.history = items;
+    if (typeof localStorage === 'undefined') return;
     try {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(items));
     } catch {
