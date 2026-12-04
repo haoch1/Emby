@@ -109,6 +109,7 @@
         serverType,
         private: editing?.private ?? false,
       });
+      sessionStore.updateServer(saved);
       password = '';
       uiStore.closeServerEditor();
       await sessionStore

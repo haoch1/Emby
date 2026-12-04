@@ -53,6 +53,7 @@
   let hasActiveFilters = $derived(filter !== 'all' || Boolean(genre) || Boolean(year) || Boolean(query));
 
   let generation = 0;
+  let retryPage: (() => void) | undefined;
   let scroll: HTMLElement;
   const pageSize = 60;
 
@@ -146,7 +147,7 @@
       items = cached.value.items;
       count = cached.value.total;
       offset = cached.value.items.length;
-      more = offset < count;
+      more = cached.value.items.length < cached.value.total;
     } else {
       items = [];
       count = 0;
@@ -182,7 +183,10 @@
       count = page.total;
       more = next.length > 0 && offset < count;
     } catch (err) {
-      if (version === generation) error = errorMessage(err);
+      if (version === generation) {
+        error = errorMessage(err);
+        retryPage = () => void fetchPage(version, cacheKey, reset);
+      }
     } finally {
       if (version === generation) busy = false;
     }
@@ -324,7 +328,7 @@
         description={error}
         actionLabel="重试"
         compact
-        onAction={() => void fetchPage(generation)}
+        onAction={() => retryPage?.()}
       />
     {:else if busy && items.length}
       <p class="loading-more" role="status">正在载入更多…</p>

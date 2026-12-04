@@ -30,7 +30,7 @@
   function refreshAll() {
     spin.trigger();
     if (!sessionStore.refreshing) {
-      void sessionStore.refresh();
+      void sessionStore.refresh(true);
     }
   }
 

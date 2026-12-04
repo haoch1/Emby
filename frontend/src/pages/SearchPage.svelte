@@ -1,17 +1,6 @@
-<script module lang="ts">
-  import type { SearchGroup } from '../lib/api';
-
-  interface CachedSearchResult {
-    mediaGroups: SearchGroup[];
-    peopleGroups: SearchGroup[];
-    revision: number;
-  }
-
-  const searchCache = new Map<string, CachedSearchResult>();
-</script>
-
 <script lang="ts">
-  import { emby, errorMessage, type MediaItem } from '../lib/api';
+  import { emby, errorMessage, type MediaItem, type SearchGroup } from '../lib/api';
+  import { mediaCache } from '../lib/stores/mediaCache';
   import { preferencesStore } from '../lib/stores/preferences.svelte';
   import { router } from '../lib/stores/router.svelte';
   import { searchStore, type SearchKind } from '../lib/stores/search.svelte';
@@ -64,7 +53,9 @@
   );
 
   let person = $derived(
-    searchStore.selectedPerson?.query === term ? searchStore.selectedPerson.item : null,
+    searchStore.selectedPerson?.query === term &&
+      searchStore.selectedPerson.item.serverId === sessionStore.activeServer?.id
+      ? searchStore.selectedPerson.item : null,
   );
   let works = $state<MediaItem[]>([]);
   let worksBusy = $state(false);
@@ -72,15 +63,17 @@
   let worksRetry = $state(0);
 
   $effect(() => {
-    const id = person?.id;
+    const selected = person;
     void worksRetry;
     let current = true;
     works = [];
     worksError = '';
-    worksBusy = Boolean(id);
-    if (id) {
-      emby
-        .getPersonItems(id, 100)
+    worksBusy = Boolean(selected?.id || selected?.name);
+    if (selected && (selected.id || selected.name)) {
+      const request = selected.id
+        ? emby.getPersonItems(selected.id, 100)
+        : emby.getPersonItemsByName(selected.name, 100);
+      request
         .then((items) => {
           if (current) works = items ?? [];
         })
@@ -112,30 +105,30 @@
     const q = debouncedTerm;
     const scopeId = effectiveScope;
     const rev = sessionStore.dataRevision;
-    const force = retry;
+    void retry;
     const includePrivate = preferencesStore.showPrivateServers;
     let current = true;
 
     error = '';
-    if (!q) {
+    if (!q || !visibleServers.length) {
       mediaGroups = [];
       peopleGroups = [];
       searching = false;
       return;
     }
 
-    const cacheKey = `${q}::${scopeId}::${includePrivate ? '1' : '0'}`;
-    const cached = force === 0 ? searchCache.get(cacheKey) : undefined;
-    if (cached && cached.revision === rev) {
-      mediaGroups = cached.mediaGroups;
-      peopleGroups = cached.peopleGroups;
+    const cacheKey = JSON.stringify([q, scopeId, includePrivate, sessionStore.activeServer?.id, visibleServers.map(s => s.id)]);
+    const cached = mediaCache.search.peek(cacheKey);
+    if (cached?.fresh && cached.value.revision === rev) {
+      mediaGroups = cached.value.mediaGroups;
+      peopleGroups = cached.value.peopleGroups;
       searching = false;
       return;
     }
 
     if (cached) {
-      mediaGroups = cached.mediaGroups;
-      peopleGroups = cached.peopleGroups;
+      mediaGroups = cached.value.mediaGroups;
+      peopleGroups = cached.value.peopleGroups;
       searching = false;
     } else {
       mediaGroups = [];
@@ -154,12 +147,12 @@
         const nextMedia = mediaRes.status === 'fulfilled' ? mediaRes.value ?? [] : [];
         const nextPeople = peopleRes.status === 'fulfilled' ? peopleRes.value ?? [] : [];
 
-        if (mediaRes.status === 'rejected' && peopleRes.status === 'rejected') {
-          error = errorMessage(mediaRes.reason);
-        } else {
-          mediaGroups = nextMedia;
-          peopleGroups = nextPeople;
-          searchCache.set(cacheKey, {
+        mediaGroups = nextMedia;
+        peopleGroups = nextPeople;
+        if (mediaRes.status === 'rejected') error = errorMessage(mediaRes.reason);
+        else if (peopleRes.status === 'rejected') error = errorMessage(peopleRes.reason);
+        else if (!nextMedia.some(g => g.error) && !nextPeople.some(g => g.error)) {
+          mediaCache.search.set(cacheKey, {
             mediaGroups: nextMedia,
             peopleGroups: nextPeople,
             revision: rev,
@@ -512,6 +505,9 @@
     {:else if !visibleGroups.length}
       <StateView kind="empty" icon="search" title={`没有找到与「${term}」匹配的结果`} />
     {:else}
+      {#if error}
+        <ErrorBanner message={error} onRetry={() => retry++} />
+      {/if}
       {#each visibleGroups as group (group.serverId)}
         <section class="group">
           <div class="section-head">

@@ -1,18 +1,19 @@
 <script lang="ts">
   import { Popover } from 'bits-ui';
+  import { untrack } from 'svelte';
   import {
     emby,
     errorMessage,
     type HomeShelf,
-    type LibraryView,
     type MediaItem,
   } from '../lib/api';
   import { playerStore } from '../lib/stores/player.svelte';
+  import { mediaCache } from '../lib/stores/mediaCache';
   import { preferencesStore } from '../lib/stores/preferences.svelte';
   import { router } from '../lib/stores/router.svelte';
   import { sessionStore } from '../lib/stores/session.svelte';
   import { uiStore } from '../lib/stores/ui.svelte';
-  import { isLibraryHidden, toggleHiddenLibrary } from '../lib/utils/libraries';
+  import { isLibraryHidden } from '../lib/utils/libraries';
   import HeroCarousel from '../components/media/HeroCarousel.svelte';
   import LandscapeCard from '../components/media/LandscapeCard.svelte';
   import LibraryCard from '../components/media/LibraryCard.svelte';
@@ -31,32 +32,43 @@
   );
   let extraShelves = $state<HomeShelf[]>([]);
   let shelfBusy = $state(false);
-  let shelfLoadError = $state('');
+  let failedShelves = $state<Record<string, string>>({});
+  let preparingSeries = false;
   let userScrolled = $state(false);
   let homeBodyEl = $state<HTMLDivElement | null>(null);
   let sentinelEl = $state<HTMLDivElement | null>(null);
-  let shelves = $derived([...(home?.latestShelves ?? []), ...extraShelves]);
-  let nextLibrary = $derived(libraries.find((l) => !shelves.some((s) => s.libraryId === l.id)));
+  let shelvesByLibrary = $derived(new Map(extraShelves.map(shelf => [shelf.libraryId, shelf])));
+  let shelves = $derived(libraries.map(library => shelvesByLibrary.get(library.id)).filter(shelf => shelf !== undefined));
+  let nextLibrary = $derived(libraries.find(library => !failedShelves[library.id] && !shelvesByLibrary.has(library.id)));
+  let onHome = $derived(router.selectedTab === 'home' && !router.currentDetailItem && !router.selectedLibrary && !playerStore.active);
+  let heroItems = $derived.by(() => {
+    const seen = new Set<string>();
+    return shelves.flatMap(s => s.items).filter(i => i.backdropImageUrl && !seen.has(i.id) && seen.add(i.id)).slice(0, 12);
+  });
   let ambientArtwork = $derived(
-    home?.heroItems?.[0]?.backdropImageUrl ||
+    heroItems[0]?.backdropImageUrl ||
       home?.continueWatching?.[0]?.backdropImageUrl ||
-      home?.libraries?.[0]?.backdropImageUrl ||
-      home?.libraries?.[0]?.primaryImageUrl ||
+      libraries[0]?.backdropImageUrl ||
+      libraries[0]?.primaryImageUrl ||
       '',
   );
 
   $effect(() => {
-    void home;
+    void sessionStore.homeRevision;
     extraShelves = [];
     shelfBusy = false;
-    shelfLoadError = '';
+    failedShelves = {};
     userScrolled = false;
   });
 
   $effect(() => {
-    if (!homeBodyEl || !sentinelEl || !nextLibrary || !userScrolled || shelfBusy || shelfLoadError) {
+    if (!onHome || !nextLibrary || shelfBusy) return;
+    if ([sessionStore.homeError, ...Object.values(failedShelves)].some(e => /\b(401|403|429)\b/.test(e))) return;
+    if (libraries.indexOf(nextLibrary) < 2) {
+      untrack(() => void loadNextShelf());
       return;
     }
+    if (!homeBodyEl || !sentinelEl || !userScrolled) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -71,25 +83,27 @@
 
   async function loadNextShelf() {
     const library = nextLibrary;
-    const snapshot = home;
-    if (shelfBusy || !library || !snapshot) return;
+    const sid = server?.id;
+    const revision = sessionStore.homeRevision;
+    const current = () => revision === sessionStore.homeRevision && sid === server?.id;
+    if (shelfBusy || !library || !sid) return;
     shelfBusy = true;
-    shelfLoadError = '';
     try {
-      const items = await emby.getLatestShelf(snapshot.server.id, library.id);
-      if (home === snapshot) {
+      await preferencesStore.load();
+      if (!current() || isLibraryHidden(preferencesStore.prefs.hiddenLibraryIds, sid, library.id)) return;
+      const items = await mediaCache.latest.load(sid + ':' + library.id, () => emby.getLatestShelf(sid, library.id));
+      if (current()) {
         extraShelves.push({ libraryId: library.id, title: library.name, items });
       }
     } catch (err) {
-      if (home === snapshot) shelfLoadError = errorMessage(err);
+      if (current()) failedShelves[library.id] = errorMessage(err);
     } finally {
-      if (home === snapshot) shelfBusy = false;
+      if (current()) shelfBusy = false;
     }
   }
 
   let optionsOpen = $state(false);
-  let menuLibraries = $state<LibraryView[]>([]);
-  let displayedLibraries = $derived(menuLibraries.length ? menuLibraries : home?.libraries ?? []);
+  let displayedLibraries = $derived(home?.libraries ?? []);
 
   const options = [
     { key: 'showCarousel', label: '精选轮播' },
@@ -97,32 +111,10 @@
     { key: 'showUnplayedBadges', label: '未看标识' },
   ] as const;
 
-  $effect(() => {
-    if (!optionsOpen || !server?.id) return;
-    const serverId = server.id;
-    void sessionStore.dataRevision;
-    let current = true;
-    emby
-      .getLibraries(serverId)
-      .then((list) => {
-        if (current) menuLibraries = list ?? [];
-      })
-      .catch(() => {
-        if (current) menuLibraries = home?.libraries ?? [];
-      });
-    return () => {
-      current = false;
-    };
-  });
-
   async function toggleLibraryVisible(libraryId: string, visible: boolean) {
     if (!server?.id) return;
     try {
-      await preferencesStore.set(
-        'hiddenLibraryIds',
-        toggleHiddenLibrary(hidden, server.id, libraryId, !visible),
-      );
-      await sessionStore.refresh();
+      await preferencesStore.setLibraryHidden(server.id, libraryId, !visible);
     } catch (err) {
       report(err);
     }
@@ -133,12 +125,22 @@
   }
 
   async function play(item: MediaItem) {
-    if (playerStore.isStarting) return;
+    if (playerStore.isStarting || preparingSeries) return;
+    const serverId = server?.id;
+    if (!serverId || item.serverId && item.serverId !== serverId) return;
     try {
       if (item.type === 'Series') {
-        const seasons = await emby.getSeasons(item.id);
-        const queue = seasons?.length ? await emby.getEpisodes(item.id, seasons[0].id) : [];
-        const episode = queue?.find((e) => !e.played) ?? queue?.[0];
+        preparingSeries = true;
+        const resume = home?.continueWatching?.find((e) => e.type === 'Episode' && e.seriesId === item.id);
+        let seasonId = resume?.seasonId;
+        if (!resume) {
+          const seasons = await emby.getSeasons(item.id);
+          if (sessionStore.session?.serverId !== serverId) return;
+          seasonId = (seasons?.find((season) => !season.played) ?? seasons?.[0])?.id;
+        }
+        const queue = seasonId ? await emby.getEpisodes(item.id, seasonId) : [];
+        if (sessionStore.session?.serverId !== serverId) return;
+        const episode = resume ?? queue?.find((e) => !e.played && e.positionTicks) ?? queue?.find((e) => !e.played) ?? queue?.[0];
         if (!episode) {
           router.openDetail(item);
           return;
@@ -149,6 +151,8 @@
       }
     } catch (err) {
       report(err);
+    } finally {
+      preparingSeries = false;
     }
   }
 </script>
@@ -205,7 +209,7 @@
     }}
   >
     {#if sessionStore.homeError}
-      <ErrorBanner message={sessionStore.homeError} onRetry={() => void sessionStore.refresh()} />
+      <ErrorBanner message={sessionStore.homeError} onRetry={() => void sessionStore.refresh(true)} />
     {/if}
 
     {#if !server}
@@ -218,9 +222,9 @@
         onAction={() => router.selectTab('servers')}
       />
     {:else if home}
-      {#if preferencesStore.prefs.showCarousel && home.heroItems?.length}
+      {#if preferencesStore.prefs.showCarousel && heroItems.length}
         <HeroCarousel
-          items={home.heroItems}
+          items={heroItems}
           onPlay={play}
           onDetail={(i) => router.openDetail(i)}
         />
@@ -232,7 +236,7 @@
             <LibraryCard
               {library}
               eager={i < 6}
-              thumbUrl={shelves.find((s) => s.libraryId === library.id)?.items?.[0]?.backdropImageUrl}
+              thumbUrl={shelvesByLibrary.get(library.id)?.items?.[0]?.backdropImageUrl}
               onclick={() => router.openLibrary(library)}
             />
           {/each}
@@ -270,9 +274,10 @@
         {/if}
       {/each}
 
-      {#if shelfLoadError}
-        <ErrorBanner message={shelfLoadError} onRetry={() => void loadNextShelf()} />
-      {:else if shelfBusy}
+      {#each libraries.filter(l => failedShelves[l.id]) as failed (failed.id)}
+        <ErrorBanner message={failed.name + ' · ' + failedShelves[failed.id]} onRetry={() => { delete failedShelves[failed.id]; }} />
+      {/each}
+      {#if shelfBusy}
         <div class="shelf-loading" role="status" aria-label="正在加载更多媒体库">
           <span class="skeleton shelf-skel-bar"></span>
         </div>
@@ -280,7 +285,7 @@
         <div class="shelf-sentinel" bind:this={sentinelEl} aria-hidden="true"></div>
       {/if}
 
-      {#if !home.libraries?.length && !home.heroItems?.length}
+      {#if !sessionStore.refreshing && !sessionStore.homeError && !home.libraries?.length && !home.continueWatching?.length}
         <StateView kind="empty" icon="film" title="服务器中还没有媒体" />
       {/if}
     {:else if sessionStore.refreshing}

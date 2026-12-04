@@ -1,21 +1,6 @@
-<script module lang="ts">
-  import type { MediaItem } from '../lib/api';
-
-  const FAVORITES_TTL_MS = 60_000;
-  const favoritesCache = new Map<string, { items: MediaItem[]; storedAt: number }>();
-
-  export function getCachedFavorites(serverId: string) {
-    const entry = favoritesCache.get(serverId);
-    if (!entry) return null;
-    return {
-      items: entry.items,
-      fresh: Date.now() - entry.storedAt <= FAVORITES_TTL_MS,
-    };
-  }
-</script>
-
 <script lang="ts">
-  import { emby, errorMessage } from '../lib/api';
+  import { emby, errorMessage, type MediaItem } from '../lib/api';
+  import { mediaCache } from '../lib/stores/mediaCache';
   import { router } from '../lib/stores/router.svelte';
   import { sessionStore } from '../lib/stores/session.svelte';
   import { mediaKey } from '../lib/utils/format';
@@ -54,9 +39,9 @@
       return;
     }
 
-    const cached = getCachedFavorites(id);
+    const cached = mediaCache.favorites.peek(id);
     if (cached) {
-      items = cached.items;
+      items = cached.value;
       loading = false;
     } else {
       items = [];
@@ -70,7 +55,7 @@
       .then((next) => {
         if (!current) return;
         const clean = dedupeItems(next ?? []);
-        favoritesCache.set(id, { items: clean, storedAt: Date.now() });
+        mediaCache.favorites.set(id, clean);
         items = clean;
       })
       .catch((err) => {

@@ -218,9 +218,7 @@
         serverType: server.serverType ?? 'emby',
         private: !server.private,
       });
-      sessionStore.servers = sessionStore.servers.map((s) =>
-        s.id === updated.id ? updated : s,
-      );
+      sessionStore.updateServer(updated);
     } catch (err) {
       uiStore.showToast(errorMessage(err), 'error');
     } finally {

@@ -24,7 +24,8 @@ class SessionStore {
   refreshing = $state(false);
   dataRevision = $state(0);
 
-  private revision = 0;
+  private revision = $state(0);
+  get homeRevision() { return this.revision; }
   private started = false;
   private serverQueue = Promise.resolve();
 
@@ -33,13 +34,19 @@ class SessionStore {
     this.started = true;
     try {
       const [servers, session] = await Promise.all([emby.listServers(), emby.getSession()]);
+      const nextIds = new Set((servers ?? []).map((s) => s.id));
+      for (const previous of this.servers) {
+        if (!nextIds.has(previous.id)) mediaCache.invalidateServer(previous.id);
+      }
+      if (session?.serverId !== this.session?.serverId) this.clearMedia();
       this.servers = servers ?? [];
       this.session = session;
       if (!this.activeServer) {
-        if (!this.servers.length || this.openedServerId) router.selectTab('servers');
+        router.openedServerId = null;
+        router.selectTab('servers');
         this.clearMedia();
       } else {
-        if (first) router.openServerHome(this.activeServer.id);
+        if (first || this.openedServerId !== this.activeServer.id) router.openServerHome(this.activeServer.id);
         await this.refresh();
       }
     } catch (err) {
@@ -52,13 +59,12 @@ class SessionStore {
       const sameServer = this.session?.serverId === id;
       if (!sameServer) {
         this.session = await emby.switchServer(id);
+        this.clearMedia();
         const cached = mediaCache.home.peek(id);
         if (cached) {
           this.homeData = cached.value;
           this.libraries = cached.value.libraries ?? [];
           this.homeError = '';
-        } else {
-          this.clearMedia();
         }
       }
       router.openServerHome(id);
@@ -66,17 +72,24 @@ class SessionStore {
       if (sameServer && this.homeData && mediaCache.home.peek(id)?.fresh) {
         return;
       }
-      await this.refresh();
+      // Library and detail navigation only require the server switch itself.
+      void this.refresh();
     });
     this.serverQueue = task.catch(() => {});
     return task;
   }
 
   async switchLine(id: string, lineId: string): Promise<void> {
-    mediaCache.invalidateServer(id);
     const server = await emby.switchServerLine(id, lineId);
-    this.servers = this.servers.map((s) => (s.id === id ? server : s));
+    this.updateServer(server);
     if (id === this.session?.serverId) await this.refresh();
+  }
+
+  updateServer(profile: ServerProfile) {
+    mediaCache.invalidateServer(profile.id);
+    this.servers = this.servers.some((s) => s.id === profile.id)
+      ? this.servers.map((s) => (s.id === profile.id ? profile : s))
+      : [...this.servers, profile];
   }
 
   updateServerLatency(serverId: string, latencyMs: number) {
@@ -96,26 +109,51 @@ class SessionStore {
     this.homeError = '';
   }
 
-  async refresh(): Promise<void> {
+  getLibraries(id: string, refresh = false): Promise<LibraryView[]> {
+    return mediaCache.views.load(id, async () => (await emby.getLibraries(id)) ?? [], refresh);
+  }
+
+  async refresh(force = false): Promise<void> {
     const id = this.session?.serverId;
     const revision = ++this.revision;
+    const server = this.activeServer;
     this.refreshing = true;
     this.homeError = '';
+    if (force && id) mediaCache.invalidateServer(id);
+    const publish = (data: Partial<HomeData>) => {
+      if (!server || revision !== this.revision) return;
+      const base = this.homeData ?? { server, libraries: [], continueWatching: [], heroItems: [], latestShelves: [] };
+      this.homeData = { ...base, ...data };
+    };
+    const showFailure = (err: unknown) => {
+      if (revision !== this.revision) return;
+      const message = errorMessage(err);
+      if (!this.homeError || /\b(401|403|429)\b/.test(message)) this.homeError = message;
+    };
+    const onMediaFailure = (err: unknown): never => {
+      showFailure(err);
+      throw err;
+    };
     try {
-      const [servers, home, lines] = await Promise.all([
+      const [servers, views, resume, lines] = await Promise.allSettled([
         emby.listServers(),
-        id ? emby.getHomeData() : null,
+        id ? this.getLibraries(id, force).then((libraries) => {
+          if (revision === this.revision) this.libraries = libraries;
+          publish({ libraries });
+        }, onMediaFailure) : null,
+        id ? emby.getResumeItems(id).then((items) => publish({ continueWatching: items ?? [] }), onMediaFailure) : null,
         id ? emby.listServerLines(id) : [],
       ]);
       if (revision !== this.revision) return;
-      this.servers = servers ?? [];
-      this.homeData = home;
-      this.libraries = home?.libraries ?? [];
-      if (id && home) mediaCache.home.set(id, home);
-      this.activeLines = lines ?? [];
+      if (servers.status === 'fulfilled') this.servers = servers.value ?? [];
+      if (lines.status === 'fulfilled') this.activeLines = lines.value ?? [];
+      if (id && this.homeData && views.status === 'fulfilled' && resume.status === 'fulfilled') {
+        mediaCache.home.set(id, this.homeData);
+      }
+      for (const result of [lines, servers]) {
+        if (result.status === 'rejected') showFailure(result.reason);
+      }
       this.dataRevision++;
-    } catch (err) {
-      if (revision === this.revision) this.homeError = errorMessage(err);
     } finally {
       if (revision === this.revision) this.refreshing = false;
     }

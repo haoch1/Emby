@@ -77,7 +77,7 @@
       return;
     }
 
-    const cacheKey = `${activeSection}:${includePrivate ? '1' : '0'}`;
+    const cacheKey = JSON.stringify([activeSection, includePrivate, eligibleServerIds]);
     const cached = mediaCache.aggregated.peek(cacheKey);
     if (cached) {
       rawGroups = cached.value;
@@ -111,11 +111,15 @@
 
   let hiddenSet = $derived(new Set(preferencesStore.aggregateHiddenServerIds));
 
+  let eligibleServerIds = $derived(
+    sessionStore.servers
+      .filter((s) => preferencesStore.showPrivateServers || !s.private || s.id === sessionStore.activeServer?.id)
+      .map((s) => s.id),
+  );
+
   let orderedManageServers = $derived(
     sortByServerOrder(
-      sessionStore.servers.filter(
-        (s) => preferencesStore.showPrivateServers || !s.private || s.id === sessionStore.activeServer?.id,
-      ),
+      sessionStore.servers.filter((s) => eligibleServerIds.includes(s.id)),
       (s: ServerProfile) => s.id,
       preferencesStore.aggregateServerOrder,
     ),
@@ -123,7 +127,7 @@
 
   let visibleGroups = $derived.by(() => {
     const ordered = sortByServerOrder(
-      rawGroups.filter((g) => !hiddenSet.has(g.serverId)),
+      rawGroups.filter((g) => eligibleServerIds.includes(g.serverId) && !hiddenSet.has(g.serverId)),
       (g) => g.serverId,
       preferencesStore.aggregateServerOrder,
     );

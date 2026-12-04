@@ -12,9 +12,10 @@
   } = $props();
 
   const gradientId = $props.id();
-  let tmdbScore = $derived(item.tmdbRating || item.communityRating);
+  let tmdbScore = $derived(item.tmdbRating);
   let imdbScore = $derived(item.imdbRating);
-  let hasAny = $derived(Boolean(tmdbScore || imdbScore));
+  let communityScore = $derived(item.communityRating);
+  let hasAny = $derived(Boolean(tmdbScore || imdbScore || communityScore));
 </script>
 
 {#if hasAny}
@@ -48,6 +49,12 @@
       </span>
     {/if}
 
+    {#if communityScore && communityScore > 0}
+      <span class="rating-item" title="社区评分">
+        <span class="rating-label">社区</span>
+        <span class="rating-val tnum">{communityScore.toFixed(1)}</span>
+      </span>
+    {/if}
   </div>
 {/if}
 
@@ -83,6 +90,7 @@
   .imdb-mark { height: 18px; width: 34px; }
   .compact .imdb-mark { height: 15px; width: 28px; }
 
+  .rating-label { font-size: 12px; }
 
   .rating-val {
     font-size: 14px;

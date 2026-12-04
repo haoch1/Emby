@@ -29,7 +29,7 @@ import {
 } from '../src/lib/utils/format.ts';
 import { isLibraryHidden, toggleHiddenLibrary } from '../src/lib/utils/libraries.ts';
 import { parseDanmakuBlockRules } from '../src/lib/utils/danmakuDisplay.ts';
-import { BoundedCache } from '../src/lib/stores/mediaCache.ts';
+import { BoundedCache, mediaCache } from '../src/lib/stores/mediaCache.ts';
 
 test('media identity and episode formatters produce expected strings', () => {
   assert.equal(mediaKey({ id: '42', serverId: 'srv-1' }), '["srv-1","42"]');
@@ -122,4 +122,62 @@ test('bounded SWR cache enforces capacity eviction and TTL freshness', () => {
   cache.deletePrefix('s1:');
   assert.equal(cache.peek('s1:a'), null);
   assert.equal(cache.peek('s1:c'), null);
+});
+
+test('concurrent readers share one request and invalidation detaches late responses', async () => {
+  const cache = new BoundedCache(2, 60_000);
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  let calls = 0;
+  const load = () => (++calls === 1 ? first.promise : second.promise);
+  const old = cache.load('s:a', load);
+  assert.equal(cache.load('s:a', load), old);
+  cache.deletePrefix('s:');
+  const fresh = cache.load('s:a', load);
+  second.resolve('new');
+  await fresh;
+  first.resolve('obsolete');
+  await old;
+  assert.equal(await cache.load('s:a', load), 'new');
+  assert.equal(calls, 2);
+});
+
+test('editing a profile or favorite evicts its cached results without dropping other servers’ favorites', () => {
+  for (const change of [
+    () => mediaCache.invalidateServer('s1'),
+    () => mediaCache.invalidateItem('s1', 'movie'),
+  ]) {
+    mediaCache.favorites.set('s1', [{ id: 'movie' }]);
+    mediaCache.favorites.set('s2', []);
+    mediaCache.aggregated.set('all', []);
+    mediaCache.search.set('all', { mediaGroups: [], peopleGroups: [], revision: 1 });
+    change();
+    assert.equal(mediaCache.favorites.peek('s1'), null);
+    assert.deepEqual(mediaCache.favorites.peek('s2')?.value, []);
+    assert.equal(mediaCache.search.peek('all'), null);
+    assert.equal(mediaCache.aggregated.peek('all'), null);
+  }
+  mediaCache.clearAll();
+});
+
+test('closing an episode invalidates the matching overview, track selection and related shelves only on its server', () => {
+  const samples = [
+    [mediaCache.detail, 'episode'],
+    [mediaCache.detail, 'episode:season:2'],
+    [mediaCache.related, 'series:similar'],
+    [mediaCache.credits, 'episode'],
+    [mediaCache.gallery, 'episode'],
+    [mediaCache.personItems, 'actor'],
+    [mediaCache.studioItems, 'studio'],
+  ];
+  for (const [cache, key] of samples) {
+    cache.set('s1:' + key, []);
+    cache.set('s2:' + key, []);
+  }
+  mediaCache.invalidateItem('s1', 'episode');
+  for (const [cache, key] of samples) {
+    assert.equal(cache.peek('s1:' + key), null);
+    assert.deepEqual(cache.peek('s2:' + key)?.value, []);
+  }
+  mediaCache.clearAll();
 });

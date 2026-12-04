@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Popover } from 'bits-ui';
+  import { untrack } from 'svelte';
   import {
     emby,
     errorMessage,
@@ -15,9 +16,10 @@
   import { uiStore } from '../lib/stores/ui.svelte';
   import { durationLabel, formatBitrate, formatBytes, formatDateCN } from '../lib/utils/format';
   import DetailHero from '../components/detail/DetailHero.svelte';
+  import DetailExtras from '../components/detail/DetailExtras.svelte';
   import EpisodeStrip from '../components/detail/EpisodeStrip.svelte';
   import MediaSpecsPanel from '../components/detail/MediaSpecsPanel.svelte';
-  import PersonWorksModal from '../components/detail/PersonWorksModal.svelte';
+  import RelatedWorksModal from '../components/detail/RelatedWorksModal.svelte';
   import CastCard from '../components/media/CastCard.svelte';
   import MediaShelf from '../components/media/MediaShelf.svelte';
   import PosterCard from '../components/media/PosterCard.svelte';
@@ -30,9 +32,23 @@
   let { preview }: { preview: MediaItem } = $props();
 
   let detail = $state<MediaDetail | null>(null);
+  let overview = $state.raw<MediaDetail | null>(null);
+  let extraSeasons = $state<MediaItem[]>([]);
+  let seasons = $derived(detail?.seasons?.length ? detail.seasons : extraSeasons);
+  let seasonError = $state('');
+  let seasonBusy = $state(false);
+  let seasonRetry = $state(0);
+  let credits = $state<PersonInfo[] | null>(null);
+  let people = $derived(credits ?? detail?.people ?? []);
+  let creditsError = $state('');
+  let creditsBusy = $state(false);
+  let creditsRetry = $state(0);
   let episodeDetail = $state<MediaDetail | null>(null);
   let failure = $state('');
   let episodeError = $state('');
+  let trackError = $state('');
+  let episodeRetry = $state(0);
+  let trackRetry = $state(0);
   let seasonId = $state('');
   let episodes = $state<MediaItem[]>([]);
   let epId = $state('');
@@ -44,7 +60,7 @@
   let reload = $state(0);
   let actionError = $state('');
   let moreOpen = $state(false);
-  let selectedPerson = $state<PersonInfo | null>(null);
+  let selectedSubject = $state<{ id: string; name: string; kind: 'person' | 'studio' } | null>(null);
   let sheetOpen = $state(false);
   let worksBusy = $state(false);
   let worksError = $state('');
@@ -62,7 +78,7 @@
   let episodePeople = $derived(
     (episodeDetail?.people ?? []).filter(
       (p) =>
-        !(detail?.people ?? []).some(
+        !people.some(
           (regular) =>
             (regular.id && p.id ? regular.id === p.id : regular.name === p.name) &&
             regular.type === p.type &&
@@ -117,6 +133,19 @@
 
   let currentServerId = $derived(preview.serverId || sessionStore.session?.serverId || '');
 
+  function showDetail(value: MediaDetail) {
+    detail = value;
+    if (value.item.type === 'Season') seasonId = value.item.id;
+    else if (value.seasons?.length && !value.seasons.some((s) => s.id === seasonId)) seasonId = value.seasons[0].id;
+  }
+
+  function showEpisodes(list: MediaItem[]) {
+    episodes = list;
+    if (!list.some((e) => e.id === epId)) {
+      epId = (list.find((e) => !e.played && e.positionTicks) ?? list.find((e) => !e.played) ?? list[0])?.id ?? '';
+    }
+  }
+
   $effect(() => {
     const id = preview.id;
     const sid = currentServerId;
@@ -127,24 +156,16 @@
     failure = '';
     const cached = mediaCache.detail.peek(cacheKey);
     if (cached) {
-      detail = cached.value;
-      if (cached.value.item.type === 'Season') seasonId = cached.value.item.id;
-      else if (!cached.value.seasons?.some((s) => s.id === seasonId)) {
-        seasonId = cached.value.seasons?.[0]?.id ?? '';
-      }
-    } else if (detail?.item.id !== id) {
+      untrack(() => showDetail(cached.value));
+    } else if (untrack(() => detail?.item.id) !== id) {
       detail = null;
     }
-    emby
-      .getItemDetail(id)
+    mediaCache.detail
+      .load(cacheKey, () => emby.getItemDetailOverview(id))
       .then((result) => {
         if (!current) return;
-        mediaCache.detail.set(cacheKey, result);
-        detail = result;
-        if (result.item.type === 'Season') seasonId = result.item.id;
-        else if (!result.seasons?.some((s) => s.id === seasonId)) {
-          seasonId = result.seasons?.[0]?.id ?? '';
-        }
+        showDetail(result);
+        overview = result;
       })
       .catch((err) => {
         if (current) failure = errorMessage(err);
@@ -155,42 +176,75 @@
   });
 
   $effect(() => {
+    const data = overview;
+    void seasonRetry;
+    seasonError = '';
+    if (data?.item.type !== 'Series' || data.seasons?.length) {
+      seasonBusy = false;
+      return;
+    }
+    let current = true;
+    seasonBusy = true;
+    const key = `${currentServerId}:${data.item.id}:seasons`;
+    mediaCache.related.load(key, () => emby.getSeasons(data.item.id), seasonRetry > 0).then((rows) => {
+      if (!current) return;
+      extraSeasons = rows ?? [];
+      if (!extraSeasons.some((s) => s.id === seasonId)) seasonId = extraSeasons[0]?.id ?? '';
+    }).catch((err) => { if (current) seasonError = errorMessage(err); })
+      .finally(() => { if (current) seasonBusy = false; });
+    return () => { current = false; };
+  });
+
+  $effect(() => {
+    const data = overview;
+    void creditsRetry;
+    credits = null;
+    creditsError = '';
+    const type = data?.item.type;
+    if (!data || !['Movie', 'Series', 'Season', 'Episode', 'Video', 'MusicVideo', 'Trailer'].includes(type ?? '') ||
+      (data.people?.length && type !== 'Episode' && type !== 'Season')) {
+      creditsBusy = false;
+      return;
+    }
+    let current = true;
+    creditsBusy = true;
+    const key = `${currentServerId}:${data.item.id}`;
+    mediaCache.credits.load(key,
+      () => emby.getItemCredits(data.item.id, data.item.seasonId ?? '', data.item.seriesId ?? ''),
+      creditsRetry > 0,
+    ).then((rows) => {
+      if (current && rows?.length) credits = rows;
+    }).catch((err) => { if (current) creditsError = errorMessage(err); })
+      .finally(() => { if (current) creditsBusy = false; });
+    return () => { current = false; };
+  });
+
+  $effect(() => {
     const id = seasonId;
     const seriesId = series ? preview.id : item.seriesId;
     const sid = currentServerId;
     void reload;
+    void sessionStore.dataRevision;
+    void episodeRetry;
     if (!id || !seriesId) return;
     const epKey = `${sid}:${seriesId}:${id}`;
     let current = true;
     episodeError = '';
     const cached = mediaCache.episodes.peek(epKey);
     if (cached) {
-      episodes = cached.value;
-      if (!epId || !cached.value.some((e) => e.id === epId)) {
-        epId =
-          (episodes.find((e) => !e.played && e.positionTicks) ??
-            episodes.find((e) => !e.played) ??
-            episodes[0])?.id ?? '';
-      }
+      untrack(() => showEpisodes(cached.value));
       episodeLoading = false;
     } else {
       episodes = [];
       epId = '';
       episodeLoading = true;
     }
-    emby
-      .getEpisodes(seriesId, id)
+    mediaCache.episodes
+      .load(epKey, () => emby.getEpisodes(seriesId, id))
       .then((rows) => {
         if (!current) return;
         const list = rows ?? [];
-        mediaCache.episodes.set(epKey, list);
-        episodes = list;
-        if (!epId || !list.some((e) => e.id === epId)) {
-          epId =
-            (episodes.find((e) => !e.played && e.positionTicks) ??
-              episodes.find((e) => !e.played) ??
-              episodes[0])?.id ?? '';
-        }
+        showEpisodes(list);
       })
       .catch((err) => {
         if (current) episodeError = errorMessage(err);
@@ -205,26 +259,28 @@
 
   $effect(() => {
     const id = epId;
+    const forSeason = seasonId;
     const sid = currentServerId;
     void reload;
+    void trackRetry;
     let current = true;
+    trackError = '';
     sourceId = '';
     audio = undefined;
     sub = undefined;
     if (id) {
-      const epDetailKey = `${sid}:${id}`;
+      const epDetailKey = `${sid}:${id}:season:${forSeason}`;
       const cached = mediaCache.detail.peek(epDetailKey);
       episodeDetail = cached ? cached.value : null;
-      emby
-        .getEpisodeDetail(id)
+      mediaCache.detail
+        .load(epDetailKey, () => emby.getEpisodeDetailForSeason(id, forSeason))
         .then((d) => {
           if (current) {
-            mediaCache.detail.set(epDetailKey, d);
             episodeDetail = d;
           }
         })
         .catch((err) => {
-          if (current) episodeError = errorMessage(err);
+          if (current) trackError = errorMessage(err);
         });
     } else {
       episodeDetail = null;
@@ -235,14 +291,15 @@
   });
 
   $effect(() => {
-    const person = sheetOpen ? selectedPerson : item.type === 'Person' ? item : null;
-    if (!person?.id) return;
+    const subject = sheetOpen ? selectedSubject : item.type === 'Person' ? { id: item.id, name: item.name, kind: 'person' as const } : null;
+    if (!subject || (!subject.id && !subject.name)) return;
     const sid = currentServerId;
-    const pKey = `${sid}:${person.id}`;
+    const cache = subject.kind === 'person' ? mediaCache.personItems : mediaCache.studioItems;
+    const pKey = `${sid}:${JSON.stringify([subject.id, subject.id ? '' : subject.name])}`;
     void worksRetry;
     let current = true;
     worksError = '';
-    const cached = mediaCache.personItems.peek(pKey);
+    const cached = cache.peek(pKey);
     if (cached) {
       works = cached.value;
       worksBusy = false;
@@ -250,12 +307,16 @@
       works = [];
       worksBusy = true;
     }
-    emby
-      .getPersonItems(person.id, 60)
+    cache.load(pKey, () => {
+      if (subject.kind === 'studio') {
+        return subject.id ? emby.getStudioItems(subject.id, 60) : emby.getStudioItemsByName(subject.name, 60);
+      }
+      if (subject.id) return emby.getPersonItems(subject.id, 60);
+      return emby.getPersonItemsByName(subject.name, 60);
+    })
       .then((rows) => {
         if (current) {
           const list = rows ?? [];
-          mediaCache.personItems.set(pKey, list);
           works = list;
         }
       })
@@ -270,9 +331,9 @@
     };
   });
 
-  function openPerson(person: PersonInfo) {
+  function openSubject(subject: { id: string; name: string }, kind: 'person' | 'studio') {
     castTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    selectedPerson = person;
+    selectedSubject = { id: subject.id, name: subject.name, kind };
     sheetOpen = true;
   }
 
@@ -442,20 +503,25 @@
     />
 
     <div class="content">
-      {#if failure || actionError || episodeError || detail?.seasonsError}
+      {#if failure || actionError}
         <ErrorBanner
-          message={failure || actionError || episodeError || '无法读取季列表：' + detail?.seasonsError}
+          message={failure || actionError}
           onRetry={() => {
             actionError = '';
-            episodeError = '';
+            mediaCache.detail.delete(`${currentServerId}:${preview.id}`);
             reload++;
           }}
         />
       {/if}
 
-      {#if (series && detail?.seasons?.length) || season}
+      {#if seasonError}
+        <ErrorBanner message={'季列表读取失败：' + seasonError} onRetry={() => seasonRetry++} />
+      {:else if seasonBusy && !seasons.length}
+        <StateView kind="loading" title="正在读取季列表…" compact />
+      {/if}
+      {#if (series && seasons.length) || season}
         <EpisodeStrip
-          seasons={detail?.seasons ?? []}
+          {seasons}
           selectedSeasonId={seasonId}
           {episodes}
           selectedEpisodeId={epId}
@@ -466,11 +532,20 @@
           onPlayEpisode={(ep) => void play(false, ep)}
         />
       {/if}
+      {#if episodeError}
+        <ErrorBanner message={'剧集列表读取失败：' + episodeError} onRetry={() => episodeRetry++} />
+      {/if}
+      {#if trackError || episodeDetail?.peopleError}
+        <ErrorBanner message={trackError || ('本集演职人员读取不完整：' + episodeDetail?.peopleError)} onRetry={() => {
+          mediaCache.detail.delete(`${currentServerId}:${epId}:season:${seasonId}`);
+          trackRetry++;
+        }} />
+      {/if}
 
-      {#if detail?.people?.length}
+      {#if people.length}
         <MediaShelf title="演职人员" gap={15}>
-          {#each detail.people as person}
-            <CastCard {person} onclick={openPerson} />
+          {#each people as person}
+            <CastCard {person} onclick={(p) => openSubject(p, 'person')} />
           {/each}
         </MediaShelf>
       {/if}
@@ -478,17 +553,19 @@
       {#if episodePeople.length}
         <MediaShelf title="本集演职人员" gap={15}>
           {#each episodePeople as person}
-            <CastCard {person} onclick={openPerson} />
+            <CastCard {person} onclick={(p) => openSubject(p, 'person')} />
           {/each}
         </MediaShelf>
       {/if}
 
-      {#if detail?.peopleError}
+      {#if creditsError}
         <ErrorBanner
-          message={`演职人员资料读取不完整：${detail.peopleError}`}
-          onRetry={() => reload++}
+          message={`演职人员资料读取不完整：${creditsError}`}
+          onRetry={() => creditsRetry++}
         />
-      {:else if detail && !detail.people.length && !episodePeople.length && ['Movie', 'Series', 'Season', 'Episode'].includes(item.type)}
+      {:else if creditsBusy && !people.length}
+        <StateView kind="loading" title="正在读取演职人员…" compact />
+      {:else if detail && !people.length && !episodePeople.length && ['Movie', 'Series', 'Season', 'Episode'].includes(item.type)}
         <section>
           <h2>演职人员</h2>
           <p class="empty-note">服务器暂无演职人员资料</p>
@@ -521,20 +598,16 @@
         />
       {/if}
 
-      {#if detail?.similar?.length}
-        <MediaShelf title="更多类似" gap={15}>
-          {#each detail.similar as related (related.id)}
-            <PosterCard item={related} onOpen={(i) => router.openDetail(i)} />
-          {/each}
-        </MediaShelf>
+      {#if detail}
+        <DetailExtras {detail} {overview} serverId={currentServerId} onOpenItem={openWork} onOpenStudio={(studio) => openSubject(studio, 'studio')} />
       {/if}
     </div>
   </div>
 </div>
 
-<PersonWorksModal
+<RelatedWorksModal
   bind:open={sheetOpen}
-  person={selectedPerson}
+  title={selectedSubject ? `${selectedSubject.name}的作品` : '相关作品'}
   {works}
   busy={worksBusy}
   error={worksError}

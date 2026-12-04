@@ -1,12 +1,12 @@
 <script lang="ts">
-  import type { MediaItem, PersonInfo } from '../../lib/api';
+  import type { MediaItem } from '../../lib/api';
   import PosterCard from '../media/PosterCard.svelte';
   import Modal from '../ui/Modal.svelte';
   import StateView from '../ui/StateView.svelte';
 
   let {
     open = $bindable(false),
-    person,
+    title,
     works,
     busy,
     error,
@@ -15,7 +15,7 @@
     onRestoreFocus,
   }: {
     open?: boolean;
-    person: PersonInfo | null;
+    title: string;
     works: MediaItem[];
     busy: boolean;
     error: string;
@@ -28,7 +28,7 @@
 <Modal
   bind:open
   size="xl"
-  title={person ? `${person.name}的作品` : '演职员作品'}
+  {title}
   closeLabel="关闭作品列表"
   onCloseAutoFocus={(e) => {
     const trigger = onRestoreFocus?.();

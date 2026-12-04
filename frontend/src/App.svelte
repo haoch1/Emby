@@ -56,7 +56,7 @@
     if ((shortcut && key === 'k') || (!editing && key === '/')) {
       router.selectTab('search');
     } else if (shortcut && key === 'r') {
-      void sessionStore.refresh();
+      void sessionStore.refresh(true);
     } else if (shortcut && key === 'l') {
       sessionStore.openActiveLinePicker();
     } else if (!editing && key === 'escape') {

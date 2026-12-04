@@ -1,6 +1,5 @@
 <script lang="ts">
   import {
-    emby,
     errorMessage,
     type LibraryView,
     type Preferences,
@@ -9,7 +8,7 @@
   import { preferencesStore } from '../../lib/stores/preferences.svelte';
   import { sessionStore } from '../../lib/stores/session.svelte';
   import { uiStore } from '../../lib/stores/ui.svelte';
-  import { isLibraryHidden, toggleHiddenLibrary } from '../../lib/utils/libraries';
+  import { isLibraryHidden } from '../../lib/utils/libraries';
   import Button from '../../components/ui/Button.svelte';
   import SegmentedControl from '../../components/ui/SegmentedControl.svelte';
   import SelectMenu from '../../components/ui/SelectMenu.svelte';
@@ -71,7 +70,7 @@
     libraries = [];
     loading = Boolean(serverId);
     if (serverId) {
-      emby
+      sessionStore
         .getLibraries(serverId)
         .then((list) => {
           if (current) libraries = list ?? [];
@@ -90,12 +89,10 @@
 
   async function hide(id: string, hidden: boolean) {
     if (!selectedServerId) return;
-    await save(
-      'hiddenLibraryIds',
-      toggleHiddenLibrary(p.hiddenLibraryIds, selectedServerId, id, hidden),
-    );
-    if (selectedServerId === sessionStore.session?.serverId) {
-      await sessionStore.refresh();
+    try {
+      await preferencesStore.setLibraryHidden(selectedServerId, id, hidden);
+    } catch (err) {
+      uiStore.showToast(errorMessage(err), 'error');
     }
   }
 
@@ -104,7 +101,6 @@
     try {
       await preferencesStore.reset();
       confirm = false;
-      await sessionStore.refresh();
     } catch (err) {
       uiStore.showToast(errorMessage(err), 'error');
     } finally {

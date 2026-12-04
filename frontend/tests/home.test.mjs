@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'vite';
+
+test('home publishes libraries and errors independently and shares the directory with settings', async (t) => {
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null }, logLevel: 'error' });
+  t.after(() => vite.close());
+  const { mockAdapter } = await vite.ssrLoadModule('/src/lib/api/mock.ts');
+  const { sessionStore } = await vite.ssrLoadModule('/src/lib/stores/session.svelte.ts');
+  const server = { id: 'fixture', name: 'Fixture' };
+  sessionStore.session = { serverId: server.id };
+  sessionStore.servers = [server];
+  mockAdapter.listServers = async () => [server];
+  mockAdapter.listServerLines = async () => [];
+  const resume = Promise.withResolvers();
+  const views = Promise.withResolvers();
+  let directories = 0;
+  mockAdapter.getResumeItems = () => resume.promise;
+  mockAdapter.getLibraries = async () => { directories++; return views.promise; };
+  const home = sessionStore.refresh();
+  const settings = sessionStore.getLibraries(server.id);
+  views.resolve([{ id: 'movies', name: 'Movies' }]);
+  await settings;
+  assert.equal(sessionStore.homeData.libraries[0].id, 'movies');
+  assert.deepEqual(sessionStore.homeData.continueWatching, []);
+  assert.equal(sessionStore.refreshing, true);
+  assert.equal(directories, 1);
+  resume.resolve([{ id: 'episode' }]);
+  await home;
+  assert.equal(sessionStore.homeData.continueWatching[0].id, 'episode');
+  await sessionStore.getLibraries(server.id);
+  assert.equal(directories, 1);
+
+  const slowViews = Promise.withResolvers();
+  mockAdapter.getLibraries = () => slowViews.promise;
+  mockAdapter.getResumeItems = async () => { throw new Error('HTTP 429'); };
+  const denied = sessionStore.refresh(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(sessionStore.homeError, /429/);
+  assert.equal(sessionStore.refreshing, true);
+  slowViews.resolve([]);
+  await denied;
+  assert.match(sessionStore.homeError, /429/);
+});
