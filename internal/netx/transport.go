@@ -91,6 +91,25 @@ func NewManager(p Policy) *Manager {
 // Apply hot-swaps the transport policy across all shared HTTP clients.
 func (m *Manager) Apply(raw Policy) {
 	p := raw.Normalize()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	previous := m.policy
+	transportChanged := m.transport == nil || previous.ProxyMode != p.ProxyMode ||
+		(p.ProxyMode == "custom" && previous.ProxyURL != p.ProxyURL) || previous.IgnoreTLS != p.IgnoreTLS
+	if m.transport == nil || previous.Enable302Cache != p.Enable302Cache {
+		m.redirects.SetEnabled(p.Enable302Cache)
+	}
+	if m.transport == nil || previous.TurboEnabled != p.TurboEnabled || previous.TurboConcurrency != p.TurboConcurrency {
+		m.prefetch.Configure(p.TurboEnabled, p.TurboConcurrency)
+	}
+	m.policy = p
+	if !transportChanged {
+		return
+	}
+	if m.transport != nil {
+		m.redirects.Clear()
+		m.prefetch.Clear()
+	}
 	tr := buildTransport(p)
 	wrapped := cooldownTransport{base: userAgentTransport{base: tr}, state: &m.cooldowns}
 	externalTr := tr
@@ -116,24 +135,13 @@ func (m *Manager) Apply(raw Policy) {
 		CheckRedirect: stripCrossOriginRedirect,
 	}
 
-	m.mu.Lock()
-	previous := m.policy
 	oldTr := m.transport
 	oldExternal := m.externalTransport
 	m.externalTransport = externalTr
-	m.policy = p
 	m.transport = tr
 	m.apiClient = api
 	m.mediaClient = media
 	m.externalClient = ext
-	m.mu.Unlock()
-
-	if oldTr != nil && (previous.ProxyMode != p.ProxyMode || previous.ProxyURL != p.ProxyURL || previous.IgnoreTLS != p.IgnoreTLS) {
-		m.redirects.Clear()
-		m.prefetch.Clear()
-	}
-	m.redirects.SetEnabled(p.Enable302Cache)
-	m.prefetch.Configure(p.TurboEnabled, p.TurboConcurrency)
 
 	if oldTr != nil && oldTr != tr {
 		oldTr.CloseIdleConnections()

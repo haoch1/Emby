@@ -38,9 +38,10 @@ type redirectKey struct {
 }
 
 type resolveCall struct {
-	done chan struct{}
-	res  ResolvedTarget
-	err  error
+	done        chan struct{}
+	res         ResolvedTarget
+	err         error
+	interrupted bool
 }
 
 // RedirectCache resolves and caches HTTP 301/302/307/308 playback URLs with strict
@@ -77,6 +78,7 @@ func (c *RedirectCache) SetEnabled(enabled bool) {
 	c.enabled = enabled
 	if !enabled {
 		clear(c.entries)
+		clear(c.inflight)
 		c.generation++
 	}
 	c.mu.Unlock()
@@ -90,6 +92,11 @@ func (c *RedirectCache) Invalidate(rawURL string) {
 			delete(c.entries, key)
 		}
 	}
+	for key := range c.inflight {
+		if key.url == rawURL {
+			delete(c.inflight, key)
+		}
+	}
 	c.generation++
 	c.mu.Unlock()
 }
@@ -98,6 +105,7 @@ func (c *RedirectCache) Invalidate(rawURL string) {
 func (c *RedirectCache) Clear() {
 	c.mu.Lock()
 	clear(c.entries)
+	clear(c.inflight)
 	c.generation++
 	c.mu.Unlock()
 }
@@ -115,32 +123,47 @@ func (c *RedirectCache) Resolve(
 	}
 
 	key := redirectKey{url: rawURL, scope: headerScope(headers)}
-	c.mu.Lock()
-	if c.enabled {
-		if cached, ok := c.entries[key]; ok && c.now().Before(cached.ExpiresAt) {
-			c.mu.Unlock()
-			return cached, nil
+	var call *resolveCall
+	var generation uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return ResolvedTarget{}, err
 		}
-		delete(c.entries, key)
-	}
-	if call, ok := c.inflight[key]; ok {
+		c.mu.Lock()
+		if c.enabled {
+			if cached, ok := c.entries[key]; ok && c.now().Before(cached.ExpiresAt) {
+				c.mu.Unlock()
+				return cached, nil
+			}
+			delete(c.entries, key)
+		}
+		call = c.inflight[key]
+		if call == nil {
+			call = &resolveCall{done: make(chan struct{})}
+			c.inflight[key] = call
+			generation = c.generation
+			c.mu.Unlock()
+			break
+		}
 		c.mu.Unlock()
 		select {
 		case <-call.done:
+			// A seek can cancel the old reader while its replacement is waiting.
+			if call.interrupted {
+				continue
+			}
 			return call.res, call.err
 		case <-ctx.Done():
 			return ResolvedTarget{}, ctx.Err()
 		}
 	}
-	call := &resolveCall{done: make(chan struct{})}
-	c.inflight[key] = call
-	generation := c.generation
-	c.mu.Unlock()
 
 	res, cacheable, err := c.walkHops(ctx, client, rawURL, headers)
 
 	c.mu.Lock()
-	delete(c.inflight, key)
+	if c.inflight[key] == call {
+		delete(c.inflight, key)
+	}
 	if err == nil && c.enabled && cacheable && generation == c.generation {
 		if len(c.entries) > 512 {
 			now := c.now()
@@ -157,6 +180,7 @@ func (c *RedirectCache) Resolve(
 	}
 	call.res = res
 	call.err = err
+	call.interrupted = err != nil && ctx.Err() != nil
 	close(call.done)
 	c.mu.Unlock()
 

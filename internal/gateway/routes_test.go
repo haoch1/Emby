@@ -148,6 +148,67 @@ func TestStaticEmbyStreamServesRedirectedHLS(t *testing.T) {
 	}
 }
 
+func TestKnownHLSWithoutExtensionOrMIME(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		switch r.URL.Path {
+		case "/entry":
+			http.Redirect(w, r, "/cdn/manifest", http.StatusFound)
+		case "/cdn/manifest":
+			io.WriteString(w, "#EXTM3U\n#EXTINF:2,\nsegment.ts")
+		case "/cdn/segment.ts":
+			io.WriteString(w, "video")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+	gw, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	session := gw.Register(media.PlaybackPlan{UpstreamURL: up.URL + "/entry", IsHLS: true}, "off")
+	lines := strings.Split(string(getBody(t, session.StreamURL, http.StatusOK)), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[2], gw.BaseURL()+"/s/") {
+		t.Fatalf("gateway returned unresolved media links: %v", lines)
+	}
+	if got := string(getBody(t, lines[2], http.StatusOK)); got != "video" {
+		t.Fatalf("wrong segment: %q", got)
+	}
+}
+
+func TestExtensionlessPlaylistDiscoveredByPartialRange(t *testing.T) {
+	const manifest = "#EXTM3U\n#EXTINF:2,\nsegment.ts"
+	var requests atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		http.ServeContent(w, r, "entry", time.Time{}, strings.NewReader(manifest))
+	}))
+	defer up.Close()
+	gw, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	session := gw.Register(media.PlaybackPlan{UpstreamURL: up.URL + "/entry"}, "off")
+	req, err := http.NewRequest(http.MethodGet, session.StreamURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=0-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || requests.Load() != 2 || !strings.Contains(string(body), gw.BaseURL()+"/s/") {
+		t.Fatalf("partial manifest result: HTTP %d, requests=%d, body=%q, err=%v", resp.StatusCode, requests.Load(), body, err)
+	}
+}
+
 func TestImportedRawSubtitlesPreserveASSAndApplyIndependentTiming(t *testing.T) {
 	dir := t.TempDir()
 	primary := filepath.Join(dir, "movie.ass")

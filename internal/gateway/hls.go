@@ -89,7 +89,8 @@ func (s *Server) serveMediaResponse(w http.ResponseWriter, r *http.Request, sess
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL
 	}
-	isPlaylist := playlistPath(finalURL) || playlistContentType(resp.Header.Get("Content-Type"))
+	isPlaylist := playlistPath(finalURL) || playlistContentType(resp.Header.Get("Content-Type")) ||
+		(sess.plan.IsHLS && targetURL.String() == sess.plan.UpstreamURL)
 	if r.Method == http.MethodHead {
 		if isPlaylist {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -109,10 +110,31 @@ func (s *Server) serveMediaResponse(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	if resp.StatusCode == http.StatusPartialContent && resp.Header.Get("Content-Range") != fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)) {
-		http.Error(w, "incomplete HLS playlist", http.StatusBadGateway)
+		// A static Emby URL may first reveal that it is a playlist in a
+		// ranged response. Only a complete manifest can be safely rewritten.
+		if resp.Request == nil || resp.Request.Header.Get("Range") == "" {
+			http.Error(w, "incomplete HLS playlist", http.StatusBadGateway)
+			return
+		}
+		resp.Body.Close()
+		full := resp.Request.Clone(r.Context())
+		full.Header.Del("Range")
+		full.Header.Del("If-Range")
+		retry, err := s.netMgr.MediaClient().Do(full)
+		if err != nil {
+			http.Error(w, "upstream playlist unavailable", http.StatusBadGateway)
+			return
+		}
+		defer retry.Body.Close()
+		s.serveMediaResponse(w, r, sess, full.URL, retry)
 		return
 	}
-	playlist := s.rewritePlaylist(string(payload), finalURL, sess.token)
+	source := strings.TrimPrefix(string(payload), "\ufeff")
+	if !strings.HasPrefix(source, "#EXTM3U") {
+		http.Error(w, "invalid HLS playlist", http.StatusBadGateway)
+		return
+	}
+	playlist := s.rewritePlaylist(source, finalURL, sess.token)
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, playlist)
@@ -153,7 +175,6 @@ func (s *Server) rewritePlaylist(playlist string, base *url.URL, token string) s
 		}
 		return s.hlsURL(token, target.String())
 	}
-	playlist = strings.TrimPrefix(playlist, "\ufeff")
 	lines := strings.Split(strings.ReplaceAll(playlist, "\r\n", "\n"), "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
