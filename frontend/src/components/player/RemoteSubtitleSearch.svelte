@@ -71,7 +71,13 @@
 <section><h3>在线字幕</h3>
   <div class="inspector-group">
     <InspectorControl kind="select" label="字幕搜索语言" value={language}
-      options={[['chi','中文'],['eng','英语'],['jpn','日语'],['kor','韩语']]} onSelect={value => language = value} />
+      options={[['chi','中文'],['eng','英语'],['jpn','日语'],['kor','韩语']]}
+      onSelect={value => {
+        if (busy || language === value) return;
+        language = value;
+        results = [];
+        message = '';
+      }} />
     <button class="choice" disabled={busy} onclick={search}>搜索字幕</button>
     {#each results as row (row.id)}
       <button class="choice" disabled={busy} onclick={() => download(row)}>

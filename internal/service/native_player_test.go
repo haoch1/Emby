@@ -33,6 +33,41 @@ func TestExternalSubtitlesLoadOnSelection(t *testing.T) {
 	}
 }
 
+func TestTrackMappingUsesSourceIndexesOnlyForEmbeddedTracks(t *testing.T) {
+	p := playback{plan: media.PlaybackPlan{
+		PlayMethod: "DirectPlay",
+		MediaStreams: []media.MediaStream{
+			{Type: "Subtitle", Index: 2}, {Type: "Subtitle", Index: 3},
+		},
+	}}
+	n := mpv.Snapshot{Tracks: []mpv.Track{
+		{ID: 1, Type: "sub", FFIndex: 2, External: true},
+		{ID: 2, Type: "sub", FFIndex: 3},
+		{ID: 3, Type: "sub", FFIndex: -1},
+		{ID: 4, Type: "sub", FFIndex: 2, External: true, Title: gatewayTrackTag + "7"},
+	}}
+	for id, want := range map[int]int{1: -1, 2: 3, 3: 3, 4: 7} {
+		if got := p.streamIndex(n, "sub", id); got != want {
+			t.Errorf("track %d mapped to %d, want %d", id, got, want)
+		}
+	}
+	p.plan.PlayMethod = "DirectStream"
+	if got := p.streamIndex(n, "sub", 2); got != 2 {
+		t.Errorf("remuxed track mapped to %d, want ordinal mapping to 2", got)
+	}
+}
+
+func TestBufferPositionAndTelemetryDuration(t *testing.T) {
+	p := playback{}
+	n := mpv.Snapshot{PositionSeconds: 70, BufferedSeconds: 80, DurationSeconds: 100}
+	if got := p.snapshot(n).BufferedSeconds; got != 80 {
+		t.Errorf("timeline buffered position = %v, want 80", got)
+	}
+	if got := p.telemetry(n).BufferedSeconds; got != 10 {
+		t.Errorf("remaining buffered duration = %v, want 10", got)
+	}
+}
+
 func TestNativeSubtitleStyleBGOpacity(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

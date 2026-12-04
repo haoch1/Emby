@@ -12,8 +12,13 @@
   let error = $state('');
   async function importXML(file?: File) {
     if (!file) return;
+    const session = playerStore.active?.session.sessionId;
     error = '';
-    try { await playerStore.importDanmakuXML(await file.text()); }
+    try {
+      if (file.size > 32 * 1024 * 1024) throw new Error('弹幕 XML 文件超过 32 MiB');
+      const xml = await file.text();
+      if (session && playerStore.active?.session.sessionId === session) await playerStore.importDanmakuXML(xml);
+    }
     catch (err) { error = errorMessage(err); }
     finally { picker.value = ''; }
   }
@@ -31,7 +36,7 @@
   <div class="inspector-group">
     <InspectorControl kind="switch" label="显示弹幕" checked={enabled} {onToggle} />
     <InspectorControl kind="switch" label="自动匹配" checked={preferencesStore.prefs.danmaku.autoMatch}
-      onToggle={autoMatch => preferencesStore.set('danmaku', { ...preferencesStore.prefs.danmaku, autoMatch }).catch(err => error = errorMessage(err))} />
+      onToggle={autoMatch => preferencesStore.setGroup('danmaku', { autoMatch }).catch(err => error = errorMessage(err))} />
   </div>
 </section>
 <section><h3>DandanPlay v2</h3>

@@ -103,7 +103,7 @@
     if (ep.id === active.item.id || playerStore.episodeBusy) return;
     const action = active.episodesQueue.some((e) => e.id === ep.id)
       ? playerStore.switchEpisode(ep)
-      : playerStore.openPlayback(ep, { fromBeginning: true, episodesQueue: listedEpisodes });
+      : playerStore.openPlayback(ep, { episodesQueue: listedEpisodes });
     void action.catch(reportTransition);
   }
 
@@ -517,7 +517,7 @@
       hdrTransfer: 'PQ',
       toneMapping: preferencesStore.prefs.colorPipeline.toneMapping,
       cacheSpeedBps: (17.5 + Math.sin(Math.floor(snap.positionSeconds / 2) * 0.2) * 0.8) * 1048576,
-      bufferedSeconds: snap.bufferedSeconds,
+      bufferedSeconds: Math.max(0, snap.bufferedSeconds - snap.positionSeconds),
     };
   });
 
@@ -580,12 +580,11 @@
     if (
       !advanced &&
       snap.ended &&
+      snap.endReason === 'eof' &&
       !failure &&
       preferencesStore.prefs.autoPlayNext &&
       index >= 0 &&
-      queue[index + 1] &&
-      duration > 0 &&
-      snap.positionSeconds >= duration - 2
+      queue[index + 1]
     ) {
       advanced = true;
       untrack(() => episode(1));

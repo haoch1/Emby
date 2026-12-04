@@ -78,9 +78,19 @@ func parseChapters(value any) []Chapter {
 
 func (a *actor) refresh() {
 	for _, name := range observedProperties {
-		a.props[name] = a.b.get(name)
+		a.cacheProperty(name, a.b.get(name))
 	}
 	a.readProperties()
+}
+
+func (a *actor) cacheProperty(name string, value any) {
+	a.props[name] = value
+	switch name {
+	case "track-list":
+		a.tracksDirty = true
+	case "chapter-list":
+		a.chaptersDirty = true
+	}
 }
 
 func (a *actor) resync() {
@@ -139,7 +149,9 @@ func (a *actor) readProperties() {
 		s.PrimarySubID = int(asInt(p["sid"]))
 	}
 	if p["secondary-sid"] != nil {
-		s.SecondarySubID = int(asInt(p["secondary-sid"]))
+		secondary := int(asInt(p["secondary-sid"]))
+		a.tracksDirty = a.tracksDirty || secondary != s.SecondarySubID
+		s.SecondarySubID = secondary
 	}
 	s.PrimarySubDelay = asFloat(p["sub-delay"])
 	s.SecondarySubDelay = asFloat(p["secondary-sub-delay"])
@@ -157,11 +169,13 @@ func (a *actor) readProperties() {
 			}
 		}
 	}
-	if p["track-list"] != nil {
+	if a.tracksDirty {
 		s.Tracks = parseTracks(p["track-list"], s.SecondarySubID)
+		a.tracksDirty = false
 	}
-	if p["chapter-list"] != nil {
+	if a.chaptersDirty {
 		s.Chapters = parseChapters(p["chapter-list"])
+		a.chaptersDirty = false
 	}
 	s.VideoOutput = asString(p["current-vo"])
 	s.Telemetry = parseTelemetry(p, s.Tracks)

@@ -94,6 +94,8 @@ type actor struct {
 	b                backend
 	s                Snapshot
 	props            map[string]any
+	tracksDirty      bool
+	chaptersDirty    bool
 	entry, expected  int64
 	triedHW, triedVO bool
 	failure          failureKind
@@ -310,6 +312,9 @@ func (a *actor) poll() {
 		}
 		e := a.b.wait(timeout)
 		if e.kind == backendNone {
+			if i == 0 {
+				return
+			}
 			break
 		}
 		if a.handle(e) {
@@ -352,6 +357,7 @@ func (a *actor) handle(e backendEvent) (reset bool) {
 			a.failure, a.restarted = noFailure, false
 			a.s.FileLoaded, a.s.FirstFrameReady = false, false
 			clear(a.props)
+			a.tracksDirty, a.chaptersDirty = true, true
 			return false
 		default:
 			a.finish(EndError, errors.New("libmpv stopped with an unknown reason"))
@@ -385,7 +391,7 @@ func (a *actor) handle(e backendEvent) (reset bool) {
 		}
 	case backendProperty:
 		if a.entry > 0 && e.name != "" {
-			a.props[e.name] = e.value
+			a.cacheProperty(e.name, e.value)
 		}
 	case backendCommandReply:
 		if a.subReply != 0 && e.reply == a.subReply {
@@ -541,7 +547,7 @@ func (a *actor) subtitleAdded(code int32) {
 	index := len(a.cfg.req.ExternalSubURLs) - len(a.subQueue)
 	a.subReply, a.subQueue = 0, a.subQueue[1:]
 	if code >= 0 {
-		a.props["track-list"] = a.b.get("track-list")
+		a.cacheProperty("track-list", a.b.get("track-list"))
 		var id int
 		for _, track := range parseTracks(a.props["track-list"], 0) {
 			if track.Type == "sub" && track.ID > a.subBefore && (id == 0 || track.ID < id) {

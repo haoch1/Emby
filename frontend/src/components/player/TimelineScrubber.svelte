@@ -49,7 +49,7 @@
 
   let playedPct = $derived(toPct(displayedTime));
 
-  let bufferedPct = $derived(toPct(currentTime + Math.max(0, bufferedSeconds)));
+  let bufferedPct = $derived(toPct(bufferedSeconds));
 
   let chapterTicks = $derived.by(() => {
     if (!showChapterMarkers || safeDuration <= 0) return [];

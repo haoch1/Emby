@@ -54,6 +54,7 @@ type App struct {
 	artworkSem     chan struct{}
 	artworkPending sync.Map // cache key -> *artworkRequest
 	danmakuMu      sync.Mutex
+	danmakuLoads   map[string]danmakuLoad
 	danmakuLoaded  danmakuItem
 	danmakuStatus  DanmakuMatchStatus
 }

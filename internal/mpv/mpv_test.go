@@ -173,6 +173,30 @@ func TestNodeTrackChapterAndTelemetryParsing(t *testing.T) {
 	}
 }
 
+func TestTimeUpdatesReuseTrackAndChapterSnapshots(t *testing.T) {
+	a := actor{props: map[string]any{}}
+	a.cacheProperty("track-list", []any{map[string]any{"id": int64(2), "type": "sub"}})
+	a.cacheProperty("chapter-list", []any{map[string]any{"time": 0.0, "title": "opening"}})
+	a.readProperties()
+	track, chapter := &a.s.Tracks[0], &a.s.Chapters[0]
+	a.cacheProperty("time-pos", 2.0)
+	a.readProperties()
+	if a.s.PositionSeconds != 2 || &a.s.Tracks[0] != track || &a.s.Chapters[0] != chapter {
+		t.Fatal("position update rebuilt unchanged tracks or chapters")
+	}
+	a.cacheProperty("secondary-sid", int64(2))
+	a.readProperties()
+	if !a.s.Tracks[0].SecondarySelected || track.SecondarySelected {
+		t.Fatal("a subtitle selection must update the new snapshot and preserve the published one")
+	}
+	a.cacheProperty("track-list", nil)
+	a.cacheProperty("chapter-list", nil)
+	a.readProperties()
+	if len(a.s.Tracks) != 0 || len(a.s.Chapters) != 0 {
+		t.Fatal("invalidated lists retained stale entries")
+	}
+}
+
 func TestNodeCopiesBorrowedMemory(t *testing.T) {
 	text := []byte("zh\x00")
 	key := []byte("lang\x00")

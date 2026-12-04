@@ -39,6 +39,7 @@ type DanmakuPayload struct {
 type danmakuItem struct {
 	key                      string
 	playbackID               string
+	lifetime                 context.Context
 	duration                 float64
 	title, episode, filename string
 }
@@ -53,11 +54,15 @@ func (a *App) danmakuItem(itemID string) (danmakuItem, error) {
 	}
 	a.playMu.Lock()
 	defer a.playMu.Unlock()
-	_, serverID := a.store.Servers()
-	var item danmakuItem
+	var serverID string
+	item := danmakuItem{lifetime: a.ctx}
 	if p := a.play; p != nil && !p.finished && p.plan.ItemID == itemID {
 		serverID = p.plan.ServerID
-		item.playbackID, item.duration = p.session.SessionID, p.snapshot(p.controller.Snapshot()).DurationSeconds
+		item.playbackID, item.lifetime = p.session.SessionID, p.ctx
+		item.duration = p.controller.Snapshot().DurationSeconds
+		if item.duration <= 0 {
+			item.duration = p.plan.DurationSeconds
+		}
 		item.title, item.episode = p.plan.SeriesName, p.plan.EpisodeCode
 		if item.title == "" {
 			item.title = p.plan.ItemName
@@ -71,6 +76,8 @@ func (a *App) danmakuItem(itemID string) (danmakuItem, error) {
 		if item.filename == "." || path.Ext(item.filename) == "" {
 			item.filename = strings.TrimSpace(p.plan.SeriesName + " " + p.plan.EpisodeCode + " " + p.plan.ItemName)
 		}
+	} else {
+		_, serverID = a.store.Servers()
 	}
 	if serverID == "" {
 		return danmakuItem{}, errors.New("服务器不存在")
@@ -129,6 +136,8 @@ func (a *App) matchDanmaku(ctx context.Context, itemID string, manual bool) (Dan
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	stop := context.AfterFunc(item.lifetime, cancel)
+	defer stop()
 	var failures []error
 	for _, source := range prefs.Sources {
 		attempt, stop := context.WithTimeout(ctx, 25*time.Second)
@@ -213,21 +222,14 @@ func (a *App) LoadDanmakuComments(ctx context.Context, itemID string, episodeID 
 		return DanmakuPayload{}, errors.New("弹幕源不存在")
 	}
 	source := prefs.Sources[index]
+	ctx, finish := a.beginDanmakuLoad(ctx, item)
+	defer finish()
 	id := strconv.FormatInt(episodeID, 10)
 	comments, err := a.danmaku.LoadComments(ctx, source.Address, id, prefs.ZhConvert, prefs.BlockKeywords)
 	if err != nil {
 		return DanmakuPayload{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return DanmakuPayload{}, err
-	}
-	saved, _ := a.store.GetDanmakuBinding(item.key)
-	if saved.SourceID != source.ID || saved.EpisodeID != id || saved.Disabled {
-		if err := a.store.SetDanmakuBinding(item.key, store.DanmakuBinding{SourceID: source.ID, EpisodeID: id}); err != nil {
-			a.log("WARN", "danmaku", "无法保存弹幕匹配")
-		}
-	}
-	return a.danmakuPayload(item, DanmakuMatchStatus{ItemID: itemID, EpisodeID: episodeID, SourceID: source.ID, Matched: true}, comments), nil
+	return a.danmakuPayload(ctx, item, DanmakuMatchStatus{ItemID: itemID, EpisodeID: episodeID, SourceID: source.ID, Matched: true}, comments)
 }
 
 func (a *App) ImportDanmakuXML(itemID, xmlContent string) (DanmakuPayload, error) {
@@ -235,15 +237,47 @@ func (a *App) ImportDanmakuXML(itemID, xmlContent string) (DanmakuPayload, error
 	if err != nil {
 		return DanmakuPayload{}, err
 	}
+	ctx, finish := a.beginDanmakuLoad(item.lifetime, item)
+	defer finish()
 	prefs := a.store.GetPreferences().Danmaku
 	comments, err := danmaku.ParseBilibiliXML(xmlContent, prefs.ZhConvert, prefs.BlockKeywords)
 	if err != nil {
 		return DanmakuPayload{}, err
 	}
-	return a.danmakuPayload(item, DanmakuMatchStatus{ItemID: itemID, Matched: true}, comments), nil
+	return a.danmakuPayload(ctx, item, DanmakuMatchStatus{ItemID: itemID, Matched: true}, comments)
 }
 
-func (a *App) danmakuPayload(item danmakuItem, status DanmakuMatchStatus, comments []danmaku.Comment) DanmakuPayload {
+type danmakuLoad struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// Per item, the most recent source selection owns the saved binding, even when
+// an older provider responds last. Independent items can load concurrently.
+func (a *App) beginDanmakuLoad(parent context.Context, item danmakuItem) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(item.lifetime, cancel)
+	a.danmakuMu.Lock()
+	if a.danmakuLoads == nil {
+		a.danmakuLoads = make(map[string]danmakuLoad)
+	}
+	if previous, ok := a.danmakuLoads[item.key]; ok {
+		previous.cancel()
+	}
+	a.danmakuLoads[item.key] = danmakuLoad{ctx, cancel}
+	a.danmakuMu.Unlock()
+	return ctx, func() {
+		stop()
+		cancel()
+		a.danmakuMu.Lock()
+		if a.danmakuLoads[item.key].ctx == ctx {
+			delete(a.danmakuLoads, item.key)
+		}
+		a.danmakuMu.Unlock()
+	}
+}
+
+func (a *App) danmakuPayload(ctx context.Context, item danmakuItem, status DanmakuMatchStatus, comments []danmaku.Comment) (DanmakuPayload, error) {
 	if comments == nil {
 		comments = []danmaku.Comment{}
 	}
@@ -257,8 +291,24 @@ func (a *App) danmakuPayload(item danmakuItem, status DanmakuMatchStatus, commen
 	heat := danmaku.Heatmap(comments, duration, 120)
 	a.danmakuMu.Lock()
 	defer a.danmakuMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return DanmakuPayload{}, err
+	}
+	if err := item.lifetime.Err(); err != nil {
+		return DanmakuPayload{}, err
+	}
+	if status.SourceID != "" {
+		id := strconv.FormatInt(status.EpisodeID, 10)
+		saved, _ := a.store.GetDanmakuBinding(item.key)
+		if saved.SourceID != status.SourceID || saved.EpisodeID != id || saved.Disabled {
+			if err := a.store.SetDanmakuBinding(item.key, store.DanmakuBinding{SourceID: status.SourceID, EpisodeID: id}); err != nil {
+				a.log("WARN", "danmaku", "无法保存弹幕匹配")
+			}
+		}
+	}
+	item.lifetime = nil
 	a.danmakuLoaded, a.danmakuStatus = item, status
-	return DanmakuPayload{Comments: comments, Heatmap: heat, Status: status}
+	return DanmakuPayload{Comments: comments, Heatmap: heat, Status: status}, nil
 }
 
 func (a *App) ListDanmakuSources() ([]store.DanmakuSource, error) {

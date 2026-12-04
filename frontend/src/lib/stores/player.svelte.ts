@@ -14,6 +14,7 @@ import {
   type PlaybackTelemetry,
   type SubtitleStyleConfig,
 } from '../api';
+import { mediaCache } from './mediaCache';
 import { preferencesStore } from './preferences.svelte';
 import { sessionStore } from './session.svelte';
 import { uiStore } from './ui.svelte';
@@ -227,9 +228,13 @@ class PlayerStore {
   }
 
   private async stop(position: number, refreshLibrary = true): Promise<void> {
-    const id = this.active?.session.sessionId;
-    if (!id) return;
-    await emby.closePlayback(id, position);
+    const active = this.active;
+    if (!active) return;
+    ++this.danmakuRevision;
+    this.danmakuBusy = false;
+    await emby.closePlayback(active.session.sessionId, position);
+    mediaCache.invalidateItem(active.item.serverId, active.item.id);
+    if (active.item.seriesId) mediaCache.invalidateItem(active.item.serverId, active.item.seriesId);
     clearInterval(this.poll);
     this.active = null;
     this.fatalError = null;
@@ -237,8 +242,6 @@ class PlayerStore {
     this.comments = [];
     this.danmaku = null;
     this.danmakuHeatmap = [];
-    ++this.danmakuRevision;
-    this.danmakuBusy = false;
     if (refreshLibrary) void sessionStore.refresh();
   }
 
@@ -247,18 +250,19 @@ class PlayerStore {
     if (!active) return;
     const revision = this.danmakuRevision;
     const match = ++this.matchRevision;
-    const sources = await emby.listDanmakuSources();
-    if (active.session.sessionId !== this.active?.session.sessionId) return;
-    this.danmakuSources = sources ?? [];
-    const getStatus = rematch ? emby.rematchDanmaku : emby.getDanmakuStatus;
-    const status = await getStatus(active.item.id);
-    if (
-      active.session.sessionId !== this.active?.session.sessionId ||
-      revision !== this.danmakuRevision ||
-      match !== this.matchRevision
-    ) {
+    const current = () => active.session.sessionId === this.active?.session.sessionId &&
+      revision === this.danmakuRevision && match === this.matchRevision;
+    let status: DanmakuMatchStatus;
+    try {
+      const sources = await emby.listDanmakuSources();
+      if (!current()) return;
+      this.danmakuSources = sources ?? [];
+      status = await (rematch ? emby.rematchDanmaku : emby.getDanmakuStatus)(active.item.id);
+    } catch (err) {
+      if (current()) throw err;
       return;
     }
+    if (!current()) return;
     if (rematch && !status.matched) throw new Error('没有找到可确定的剧集，请手动搜索');
     this.danmaku = status;
     if (status.matched && status.episodeId && (rematch || preferencesStore.prefs.danmaku.enabled)) {
@@ -270,15 +274,16 @@ class PlayerStore {
     const active = this.active;
     if (!active) return;
     const revision = ++this.danmakuRevision;
+    const current = () => revision === this.danmakuRevision && active.session.sessionId === this.active?.session.sessionId;
     this.danmakuBusy = true;
     try {
       const data = await load(active.item.id);
-      if (revision !== this.danmakuRevision || active.session.sessionId !== this.active?.session.sessionId) {
-        return;
-      }
+      if (!current()) return;
       this.danmaku = data.status;
       this.comments = data.comments ?? [];
       this.danmakuHeatmap = data.heatmap ?? [];
+    } catch (err) {
+      if (current()) throw err;
     } finally {
       if (revision === this.danmakuRevision) this.danmakuBusy = false;
     }
@@ -294,7 +299,7 @@ class PlayerStore {
 
   async toggleDanmaku(): Promise<void> {
     const enabled = !preferencesStore.prefs.danmaku.enabled;
-    await preferencesStore.set('danmaku', { ...preferencesStore.prefs.danmaku, enabled });
+    await preferencesStore.setGroup('danmaku', { enabled });
     if (enabled && !this.comments.length) await this.syncDanmaku();
   }
 }

@@ -602,7 +602,11 @@ function current(id: string) {
   const now = performance.now();
   if (!snapshot.paused) snapshot.positionSeconds = Math.min(snapshot.durationSeconds, snapshot.positionSeconds + (now - lastClock) / 1000 * snapshot.speed);
   lastClock = now;
-  snapshot.ended = snapshot.positionSeconds >= snapshot.durationSeconds;
+  snapshot.bufferedSeconds = Math.min(snapshot.durationSeconds, snapshot.positionSeconds + 60);
+  if (snapshot.endReason !== 'stop') {
+    snapshot.ended = snapshot.positionSeconds >= snapshot.durationSeconds;
+    snapshot.endReason = snapshot.ended ? 'eof' : undefined;
+  }
   return snapshot;
 }
 const bindings: Record<string, DanmakuPayload> = {};
@@ -757,7 +761,7 @@ export const mockAdapter: EmbyBackend = {
       activeLineName: server().activeLineName ?? '', audioTracks: tracks(src, 'Audio'), subtitleTracks: tracks(src, 'Subtitle'), chapters,
       activeAudioId: req.audioStreamIndex ?? 1, primarySubId: req.subtitleStreamIndex ?? 3, secondarySubId: -1,
       skipIntroStart: 8, skipIntroEnd: 66, skipOutroStart: (item.runtimeTicks ?? 0) / ticks - 90, videoSpec: src };
-    snapshot = { ...playing, positionSeconds: playing.startSeconds, bufferedSeconds: 60, paused: false, seeking: false,
+    snapshot = { ...playing, positionSeconds: playing.startSeconds, bufferedSeconds: Math.min(playing.durationSeconds, playing.startSeconds + 60), paused: false, seeking: false,
       buffering: false, volume: 80, muted: false, speed: prefs.defaultSpeed };
     lastClock = performance.now();
     return playing;
@@ -785,10 +789,10 @@ export const mockAdapter: EmbyBackend = {
       case 'set-video-adjust': s.videoAdjust = value; break;
       case 'set-chapter': s.currentChapter = Number(value); s.positionSeconds = (chapters[Number(value)]?.startTicks ?? 0) / ticks; break;
       case 'undo-subtitle-sync': s.primarySubDelay = 0; s.secondarySubDelay = 0; break;
-      case 'stop': s.paused = true; s.ended = true; break;
+      case 'stop': s.paused = true; s.ended = true; s.endReason = 'stop'; break;
     }
     s.positionSeconds = Math.min(s.durationSeconds, Math.max(0, s.positionSeconds));
-    return { ...s };
+    return { ...current(id) };
   },
   applySubtitleStyle: async () => {},
   setNativeVideoBounds: async () => {},

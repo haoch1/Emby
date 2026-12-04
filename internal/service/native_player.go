@@ -241,7 +241,7 @@ func (p *playback) telemetry(n mpv.Snapshot) PlaybackTelemetry {
 		Width: t.Width, Height: t.Height, FPS: t.FPS, DroppedFrames: t.DroppedFrames,
 		VideoBitrateKbps: t.Bitrate / 1000, AudioCodec: t.AudioCodec, AudioChannels: t.AudioChannels,
 		HDRTransfer: transfer, ToneMapping: n.ColorPipeline.ToneMapping, CacheSpeedBPS: t.CacheSpeed,
-		BufferedSeconds: n.BufferedSeconds,
+		BufferedSeconds: max(0, n.BufferedSeconds-n.PositionSeconds),
 	}
 }
 
@@ -403,19 +403,23 @@ func (p *playback) streamIndex(n mpv.Snapshot, kind string, id int) int {
 			if index, ok := gatewayTrackIndex(track); ok {
 				return index
 			}
-			var streams []media.MediaStream
+			// An independent external file has its own ff-index namespace.
+			if track.External {
+				return -1
+			}
+			fallback := -1
 			for _, stream := range p.plan.MediaStreams {
 				if !stream.IsExternal && strings.EqualFold(stream.Type, serverKind) {
 					if stream.Index == track.FFIndex && p.plan.PlayMethod == "DirectPlay" {
 						return stream.Index
 					}
-					streams = append(streams, stream)
+					if ordinal == 0 {
+						fallback = stream.Index
+					}
+					ordinal--
 				}
 			}
-			if !track.External && ordinal < len(streams) {
-				return streams[ordinal].Index
-			}
-			break
+			return fallback
 		}
 		if !track.External {
 			ordinal++
